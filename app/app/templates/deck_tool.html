@@ -9,22 +9,32 @@
   <link rel="icon" type="image/png" href="/static/notepreso-favicon-original.png">
   <link rel="stylesheet" href="/static/app.css?v=workspace-blue-1">
   <link rel="stylesheet" href="{{ chrome }}/site-chrome.css?v=audit-closeout-1">
-  <link rel="stylesheet" href="/static/deck-tools.css?v=jobs-1">
+  <link rel="stylesheet" href="/static/deck-tools.css?v=presentation-shell-1">
 </head>
-<body class="deck-workspace-page"{% if workspace_product == 'fixer' %} data-np-sync-workspace{% endif %}>
+<body class="deck-workspace-page{% if workspace_product == 'updater' %} deck-presentation-page{% endif %}"{% if workspace_product == 'fixer' %} data-np-sync-workspace{% endif %}>
 <header class="topbar">
   <nav class="nav" aria-label="Primary navigation">
     <a class="brand" href="https://notepreso.com/" aria-label="NotePreso home"><span class="workspace-logo"><img src="/static/notepreso-brand-v2.png" alt="NotePreso"></span></a>
     <div class="nav-links"><a href="https://notepreso.com/app">Speaker Notes</a><a href="https://presentation.notepreso.com/app">Presentation</a><a href="https://translation.notepreso.com/">Translation</a><a href="https://notepreso.com/support">Help</a></div>
   </nav>
 </header>
+{% if workspace_product == 'updater' %}
+<section class="deck-account-bar" aria-label="AI Credits" data-deck-account>
+  <div class="deck-account-balance" role="status"><strong data-deck-balance>AI Credits</strong><small data-deck-credit-detail hidden></small></div>
+  <div class="deck-account-actions"><button type="button" data-deck-refresh>Refresh</button><a href="https://notepreso.com/pricing#topups">Add credits</a></div>
+</section>
+<nav class="deck-project-bar" aria-label="Presentation workspace">
+  <a href="/app" aria-label="Back to projects">←</a>
+  <strong>Update a PowerPoint</strong>
+</nav>
+{% endif %}
 <main class="deck-workspace-main" id="workspace-main">
   {% include "deck_editor.html" %}
 </main>
 <footer class="footer"><div class="footer-inner"><span>NotePreso · by Actia Carbon</span><span><a href="/how-to">Guide</a> · <a href="/support">Support</a> · <a href="/privacy">Privacy</a></span></div></footer>
 <script src="/static/deck-handoff.js?v=1" defer></script>
 <script src="/static/deck-jobs.js?v=1" defer></script>
-<script src="/static/deck-editor.js?v=jobs-1" defer></script>
+<script src="/static/deck-editor.js?v=presentation-shell-1" defer></script>
 <script src="{{ chrome }}/site-chrome.js?v=workspace-docs-20261119" defer></script>
 </body>
 </html>

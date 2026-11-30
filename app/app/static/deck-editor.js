@@ -1,4 +1,28 @@
 (() => {
+  const account = document.querySelector('[data-deck-account]');
+  if (account) {
+    const balance = account.querySelector('[data-deck-balance]');
+    const detail = account.querySelector('[data-deck-credit-detail]');
+    const refresh = account.querySelector('[data-deck-refresh]');
+    const numbers = new Intl.NumberFormat();
+    async function loadCredits() {
+      refresh.disabled = true;
+      try {
+        const response = await fetch('/api/v1/account/plan', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+        if (!response.ok) throw Error();
+        const {credits} = await response.json();
+        balance.textContent = 'AI Credits · ' + numbers.format(credits.total) + ' available';
+        detail.textContent = 'Monthly ' + numbers.format(credits.monthly) + ' · Top-up ' + numbers.format(credits.topup) + ' · Shared with Speaker Notes';
+        detail.hidden = false;
+      } catch {
+        balance.textContent = 'AI Credits unavailable';
+        detail.hidden = true;
+      } finally { refresh.disabled = false; }
+    }
+    refresh.addEventListener('click', loadCredits);
+    void loadCredits();
+  }
+
   const setup = workspace => {
     const form = workspace.querySelector('#deck-editor');
     const file = form.elements.file;
@@ -12,7 +36,7 @@
     const summary = workspace.querySelector('[data-deck-summary]');
     const download = workspace.querySelector('#deck-download');
     const login = workspace.querySelector('#deck-editor-signin');
-    const button = form.querySelector('button[type=submit]');
+    const button = [...form.elements].find(control => control.type === 'submit');
     const kind = workspace.dataset.tool;
     const jobs = window.NotePresoDeckJobs;
     let selected = null;

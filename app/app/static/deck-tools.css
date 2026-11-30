@@ -100,3 +100,48 @@
 .qa-focus small{font-weight:400;color:#465c75}
 @media(max-width:620px){.qa-options{grid-template-columns:1fr}.qa-focus{grid-column:auto}}
 @media(max-width:420px){.deck-format-options .deck-options{grid-template-columns:1fr}}
+/* Presentation uses the same workspace hierarchy for creating and revising a deck. */
+.deck-presentation-page { background: #f3f4f0; }
+.deck-account-bar, .deck-project-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 8px clamp(16px, 3vw, 56px);
+  border-bottom: 1px solid #d5e1ed;
+  color: #172b4d;
+}
+.deck-account-bar { justify-content: space-between; background: #f1f6fc; }
+.deck-account-balance, .deck-account-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.deck-account-balance { font-size: .85rem; }
+.deck-account-balance small { color: #465c75; }
+.deck-account-actions { gap: 8px; }
+.deck-account-actions :is(a, button), .deck-project-bar a {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid #bdcede;
+  border-radius: 8px;
+  background: #fff;
+  color: #114b76;
+  font: inherit;
+  font-size: .81rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.deck-account-actions a { background: #104f7d; border-color: #104f7d; color: #fff; }
+.deck-project-bar { background: #fff; }
+.deck-project-bar a { min-width: 36px; font-size: 1rem; }
+.deck-presentation-page .deck-workspace-main { width: min(100%, 1160px); padding-block: 30px 56px; }
+.deck-presentation-page .deck-layout { grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr); }
+.deck-presentation-page .deck-workspace-heading { margin-bottom: 24px; }
+.deck-presentation-page .deck-workspace-heading h1 { font-size: clamp(1.6rem, 3vw, 2rem); }
+.deck-presentation-page .deck-panel { border-radius: 13px; box-shadow: none; }
+.deck-presentation-page .deck-review-empty { background: #f4f7fb; min-height: 200px; margin: 16px; border-radius: 10px; }
+.deck-presentation-page .deck-workspace :is(button, a).deck-primary { background: #104f7d; border-color: #104f7d; }
+.deck-presentation-page .deck-workspace :is(button, a).deck-primary:hover { background: #0c3e63; }
+@media (max-width: 880px) {
+  .deck-presentation-page .deck-layout { grid-template-columns: minmax(0, 1fr); }
+}

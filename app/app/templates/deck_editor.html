@@ -1,7 +1,10 @@
 {% set is_update = tool == "update" %}
 <div class="deck-workspace" data-deck-workspace data-tool="{{ tool }}">
   <div class="deck-workspace-heading">
-    {% if is_update %}
+    {% if workspace_product == 'updater' %}
+      <h1 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h1>
+      <button class="deck-primary" type="submit" form="deck-editor">Update deck</button>
+    {% elif is_update %}
       <h2 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h2>
       <a class="deck-secondary deck-close" href="https://presentation.notepreso.com/app">Back to Presentation</a>
     {% else %}
@@ -69,7 +72,9 @@
         {% endif %}
         <div class="deck-form-actions">
           <p>{% if is_update %}Uses one AI chat message on success.{% else %}Using a written instruction uses one AI chat message on success.{% endif %} Your original stays in place.</p>
+          {% if workspace_product != 'updater' %}
           <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Apply formatting{% endif %}</button>
+          {% endif %}
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
         <a class="deck-secondary" id="deck-editor-signin" href="{{ '/auth/suite/start' if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
