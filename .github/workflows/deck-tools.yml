@@ -5,6 +5,8 @@ on:
     paths:
       - 'app/**'
       - 'deploy/current/suite-*.js'
+      - 'translation/workspace.js'
+      - 'translation/production.html'
       - 'presentation/runtime-app/dist/**'
       - '.github/workflows/deck-tools.yml'
   workflow_dispatch:
@@ -37,4 +39,5 @@ jobs:
           node --check deploy/current/suite-notes.js
           node --check deploy/current/suite-presentation.js
           node --check deploy/current/suite-translation.js
+          node --check translation/workspace.js
           node --input-type=module --check < presentation/runtime-app/dist/assets/notepreso-workspace-import-recovery.js
