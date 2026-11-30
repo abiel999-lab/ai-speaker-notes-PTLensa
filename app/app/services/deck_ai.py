@@ -20,7 +20,7 @@ def generate_json(
     max_output_tokens: int = 3600,
 ) -> Result:
     attempt = client.with_options(timeout=24.0, max_retries=0)
-    message = json.dumps(data, ensure_ascii=False)
+    message = "Return a JSON object for this input data.\n" + json.dumps(data, ensure_ascii=False)
     for retry in range(2):
         try:
             response = attempt.responses.create(

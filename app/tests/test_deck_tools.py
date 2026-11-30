@@ -51,6 +51,7 @@ class Model:
         return self
 
     def create(self, **kwargs):
+        assert "json" in kwargs["input"].splitlines()[0].lower()
         self.calls.append(kwargs)
         answer = self.answers.pop(0)
         return SimpleNamespace(output_text=answer if isinstance(answer, str) else json.dumps(answer))
@@ -103,7 +104,7 @@ def test_qa_uses_slide_notes_and_requested_language(service, presentation):
     response = client.post("/api/v1/deck-tools/qa", files=files_for(presentation),
                            headers=headers, data={"language": "English"})
     assert response.json()["items"][0]["slides"] == [1]
-    payload = json.loads(model.calls[0]["input"])
+    payload = json.loads(model.calls[0]["input"].split("\n", 1)[1])
     assert payload["output_language"] == "English"
     assert [slide["slide"] for slide in payload["slides"]] == [1]
     assert "Final sales were confirmed." in payload["slides"][0]["text"]
@@ -163,7 +164,7 @@ def test_deck_update_uses_source_and_preserves_run_styles(service, presentation)
     response = client.post("/api/v1/deck-tools/update", files=files, headers=headers,
                            data={"instruction": "Update actual sales", "language": "English"})
     comparison, deck = decode_result(response)
-    assert json.loads(model.calls[0]["input"])["attachment_excerpt"] == "month,sales\nNovember,16"
+    assert json.loads(model.calls[0]["input"].split("\n", 1)[1])["attachment_excerpt"] == "month,sales\nNovember,16"
     line = deck.slides[0].placeholders[1].text_frame.paragraphs[0]
     assert line.text == "Sales were 16 units, against a target of 120."
     assert line.runs[1].font.bold
