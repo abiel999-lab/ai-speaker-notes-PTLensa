@@ -164,7 +164,7 @@ const referenceMessages = {
   PDF_PASSWORD_REQUIRED: 'Unlock the PDF before uploading it.',
 };
 let referenceLoading = false;
-referenceInput?.addEventListener('change', async () => {
+referenceInput?.addEventListener('change', async event => {
   if (referenceLoading) return;
   const review = document.querySelector('#reference-review');
   const preview = document.querySelector('#reference-preview');
@@ -173,6 +173,10 @@ referenceInput?.addEventListener('change', async () => {
   preview.value = '';
   referenceStatus.textContent = '';
   if (!selected) return;
+  if (event.detail?.draftRestored) {
+    referenceStatus.textContent = 'Reference restored on this device. It will be uploaded when you start processing.';
+    return;
+  }
   referenceLoading = true;
   referenceInput.disabled = true;
   let indicator;

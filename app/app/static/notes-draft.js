@@ -86,7 +86,7 @@
         if (input instanceof HTMLSelectElement && !Array.from(input.options).some(option => option.value === value && !option.disabled)) continue;
         input.value = value;
       }
-      input.dispatchEvent(new Event('change', {bubbles: true}));
+      input.dispatchEvent(new CustomEvent('change', {bubbles: true, detail: {draftRestored: true}}));
       restored = true;
     }
     if (restored) {

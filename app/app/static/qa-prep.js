@@ -21,7 +21,6 @@
     }
     panel.hidden = id !== panel.id;
     notes.hidden = !panel.hidden;
-    form.dispatchEvent(new Event('notepreso:prep-tab'));
   }
 
   function reset() {
