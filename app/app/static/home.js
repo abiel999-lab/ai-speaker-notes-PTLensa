@@ -321,28 +321,7 @@
   const revealObserver='IntersectionObserver' in window?new IntersectionObserver(entries=>{entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('visible');revealObserver.unobserve(entry.target);}});},{threshold:.15}):null;
   document.querySelectorAll('.reveal').forEach(node=>revealObserver?revealObserver.observe(node):node.classList.add('visible'));
 
-  const demoNotes=[
-    'Start with the headline result: revenue increased 18.4% year over year. Give the audience a moment to register the scale of the change before moving into the drivers.',
-    'Point to the rising bars as evidence of consistent quarterly momentum. Avoid reading every number; emphasize the direction of travel and the strongest period.',
-    'Close by connecting revenue growth to the margin improvement. This creates a natural transition into the next slide on regional performance.'
-  ];
-  let demoIndex=0,demoTimer=null;
-  function typeDemo(){
-    const note=document.querySelector('#demo-note'),stage=document.querySelector('#demo-stage'),step=document.querySelector('#demo-step'),progress=document.querySelector('#demo-progress'),label=document.querySelector('#demo-progress-label');
-    if(!note) return;
-    const text=demoNotes[demoIndex%demoNotes.length];
-    note.textContent=''; stage.textContent='Generating presentation narrative'; step.textContent='Narrative';
-    let i=0;
-    const typer=setInterval(()=>{
-      i+=2; note.textContent=text.slice(0,i);
-      if(i>=text.length){
-        clearInterval(typer); stage.textContent='Speaker notes ready'; step.textContent='Ready';
-        const slide=4+demoIndex; label.textContent=`Slide ${String(slide).padStart(2,'0')} of 18`; progress.style.width=`${Math.min(88,24+(demoIndex*17)%70)}%`;
-        demoIndex++; demoTimer=setTimeout(typeDemo,1900);
-      }
-    },24);
-  }
-  if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches) typeDemo(); else {const n=document.querySelector('#demo-note');if(n)n.textContent=demoNotes[0];}
+
 
   if(authenticatedAtLoad) void authState();
 })();

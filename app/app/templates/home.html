@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#07130f">
-  <meta name="description" content="Create presentations from source material and prepare speaker notes with one NotePreso account">
-  <title>NotePreso | Presentations and Speaker Notes</title>
+  <meta name="theme-color" content="#111e2e">
+  <meta name="description" content="Create, revise, translate, and present PowerPoint decks with one NotePreso account.">
+  <title>NotePreso | Create, Edit and Present PowerPoints</title>
   <link rel="stylesheet" href="/static/home.css?v=phase01b-1">
   <link rel="icon" type="image/png" sizes="any" href="/static/notepreso-favicon-original.png?v=original-png-1">
 <link rel="stylesheet" href="/static/languages.css?v=1901">
@@ -19,23 +19,25 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="NotePreso">
 <meta property="og:url" content="https://notepreso.com/">
-<meta property="og:title" content="NotePreso | Speaker Notes and Presentations">
-<meta property="og:description" content="Turn your PowerPoint slides into speaker notes, or create a presentation from your own material.">
+<meta property="og:title" content="NotePreso | Create, Edit and Present PowerPoints">
+<meta property="og:description" content="Create or revise slides, translate a deck, generate speaker notes, and prepare for audience questions.">
 <meta property="og:image" content="https://notepreso.com/static/notepreso-share-v1.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="NotePreso speaker notes and PowerPoint decks">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="NotePreso | Speaker Notes and Presentations">
-<meta name="twitter:description" content="Turn your PowerPoint slides into speaker notes, or create a presentation from your own material.">
+<meta name="twitter:title" content="NotePreso | Create, Edit and Present PowerPoints">
+<meta name="twitter:description" content="Create or revise slides, translate a deck, generate speaker notes, and prepare for audience questions.">
 <meta name="twitter:image" content="https://notepreso.com/static/notepreso-share-v1.png">
 <link rel="stylesheet" href="/static/audit-type.css?v=1"><link rel="stylesheet" href="/static/mobile-targets.css?v=1"><link rel="stylesheet" href="/static/product-choice-rework.css">
 <link rel="stylesheet" href="/static/np-analytics-v1.css">
 <script src="/static/np-analytics-v1.js" defer></script>
 <link rel="stylesheet" href="/static/nora-support.css?v=1">
+<link rel="stylesheet" href="/static/suite-shared.css">
+<link rel="stylesheet" href="/static/home-suite.css?v=1">
 </head>
-<body data-authenticated="{{ 'true' if authenticated else 'false' }}" data-preview-slides="{{ free_preview_slides }}">
+<body class="suite-home" data-authenticated="{{ 'true' if authenticated else 'false' }}" data-preview-slides="{{ free_preview_slides }}">
   <header class="site-header" id="site-header">
     <nav class="site-nav" aria-label="Primary navigation">
       <a class="np-brand" href="/" aria-label="NotePreso home">
@@ -43,7 +45,7 @@
       </a>
       <div class="site-links">
         <a href="#product">Product</a>
-        <a href="#how-it-works">How it works</a>
+        <a href="#notepreso-apps">Tools</a>
         <a href="/pricing">Pricing</a>
         <a href="#faq">FAQ</a>
         
@@ -61,24 +63,17 @@
     </nav>
   </header>
 
-  <a class="start-skip" href="#home-main">Skip to upload</a><main id="home-main">
-    <section class="hero-section" id="product">
-      <div class="hero-glow hero-glow-one" aria-hidden="true"></div>
-      <div class="hero-glow hero-glow-two" aria-hidden="true"></div>
-      <div class="hero-copy">
-        <div class="hero-badge">One account for slides and speaker notes</div>
-        <h1>Turn your slides into speaker notes</h1>
-        <p class="hero-lede">Upload a PowerPoint, choose your language, and get speaker notes to review before presenting.</p>
+  <a class="start-skip" href="#home-main">Skip to main content</a>
+  <main id="home-main">
+    {% include "home_product_demos.html" %}
 
-        <div class="np-platform-actions"><button type="button" data-scroll-upload>Try it on your deck <span aria-hidden="true">→</span></button><a href="https://presentation.notepreso.com/app?new=1">Create a presentation →</a></div>
-        <div class="hero-proof">
-          <span data-home-plan-copy="Pro is active. Process your deck using your AI Credits.">{{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides.</span>
-          <span class="proof-divider" data-home-free-only></span>
-          <span data-home-free-only>No credit card required</span>
+    <section class="suite-preview-band" aria-labelledby="suite-preview-heading">
+      <div class="suite-preview">
+        <div class="suite-preview-intro">
+          <h2 id="suite-preview-heading">Try Speaker Notes on your own slides.</h2>
+          <p>Pick a PowerPoint, choose your language, and review notes you can rehearse with. Your result is saved as a separate PowerPoint.</p>
+          <p data-home-plan-copy="Pro is active. Review your AI Credit estimate before processing the deck.">{{ free_weekly_presentations }} free previews per week, up to {{ free_preview_slides }} slides each. No credit card required.</p>
         </div>
-      </div>
-
-      <div class="hero-stage" aria-label="NotePreso product preview">
         <section class="try-card" id="try-card">
           <div class="try-card-head">
             <div>
@@ -139,102 +134,32 @@
             </div>
           </div>
         </section>
-
-        <aside class="product-window" aria-label="Animated NotePreso application demonstration">
-          <div class="window-bar"><div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div><span>Quarterly-Review.pptx</span><span class="window-status"><i></i> Animated example</span></div>
-          <div class="product-layout">
-            <div class="slide-rail" aria-hidden="true"><div class="rail-slide active"><span>01</span><i></i></div><div class="rail-slide"><span>02</span><i></i></div><div class="rail-slide"><span>03</span><i></i></div></div>
-            <div class="slide-canvas">
-              <div class="scan-line" aria-hidden="true"></div>
-              <span class="slide-label">Q3 PERFORMANCE</span>
-              <h3>Revenue grew<br><strong>18.4%</strong> YoY</h3>
-              <div class="mini-chart" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><i></i></div>
-              <div class="slide-metrics"><span><b>+18.4%</b><small>Revenue</small></span><span><b>+7.2%</b><small>Margin</small></span></div>
-            </div>
-            <div class="notes-pane">
-              <div class="notes-pane-head"><div><span>AI SPEAKER NOTES</span><strong id="demo-stage">Analyzing slide context</strong></div><span class="spark-icon">✦</span></div>
-              <div class="analysis-steps" aria-hidden="true"><span class="done">Structure</span><span class="done">Chart</span><span id="demo-step">Narrative</span></div>
-              <div class="typed-note"><span id="demo-note"></span><i class="type-cursor"></i></div>
-              <div class="note-footer"><span id="demo-progress-label">Slide 04 of 18</span><div><i id="demo-progress"></i></div></div>
-            </div>
-          </div>
-        </aside>
       </div>
     </section>
 
-    <section class="np-product-choices" id="notepreso-apps" aria-labelledby="np-platform-heading">
-      <div class="np-product-intro">
-        <h2 id="np-platform-heading">What are you working on?</h2>
-        <p>Use the same NotePreso account for both tools.</p>
+    <section class="suite-bottom" aria-label="Pricing and frequently asked questions">
+      <div class="suite-plan">
+        <h2>Find the right plan.</h2>
+        <p>Try Speaker Notes with a free preview. See Pricing for Pro features, AI Credits, and usage details for each tool.</p>
+        <a class="suite-button suite-button-main" href="/pricing">See pricing <span aria-hidden="true">→</span></a>
       </div>
-      <div class="np-product-options">
-        <a href="/app">
-          <div><h3>Add notes to a PowerPoint</h3><p>Start with a deck you already have.</p></div>
-          <span aria-hidden="true">→</span>
-        </a>
-        <a href="https://presentation.notepreso.com/">
-          <div><h3>Create a presentation</h3><p>Start with a document or an idea.</p></div>
-          <span aria-hidden="true">→</span>
-        </a>
+      <div class="suite-faq" id="faq">
+        <h2>Questions before you begin</h2>
+        <details><summary>Do I need a separate account for each tool?</summary><p>Your NotePreso account signs you into each workspace. Feature access and usage depend on your plan.</p></details>
+        <details><summary>How much can I try for free?</summary><p>Speaker Notes includes {{ free_weekly_presentations }} previews each week, up to {{ free_preview_slides }} slides per preview. Your next reset is <span data-free-reset>shown in your local time when available</span>.</p></details>
+        <details><summary>Will NotePreso change my original PowerPoint?</summary><p>Speaker Notes, Translator, PPT Fixer, and Deck Update produce a separate PowerPoint for you to review and download.</p></details>
+        <details><summary>Do the examples use my files?</summary><p>The interactive demos use sample data. To work on your own slides, open the relevant workspace or use the Speaker Notes uploader on this page.</p></details>
       </div>
-    </section>
-    <section class="trust-strip" aria-label="Product principles">
-      <div><strong>Your original stays untouched</strong><span>NotePreso writes to a generated copy.</span></div>
-      <div><strong>Built for real presentations</strong><span>Audience, depth and note length stay configurable.</span></div>
-      <div><strong>Human review stays in the loop</strong><span>Generated notes are designed to be reviewed before presenting.</span></div>
-    </section>
-
-    <section class="story-section" id="how-it-works">
-      <div class="section-heading"><span class="section-kicker">HOW IT WORKS</span><h2>Prepare your explanation in four steps</h2><p>Start with your deck, set the context and review the generated notes.</p></div>
-      <div class="steps-grid">
-        <article class="step-card reveal"><span>01</span><div class="step-visual upload-visual"><i></i><b>PPTX</b><em>ready</em></div><h3>Bring your PowerPoint</h3><p>Choose your presentation and settings, then sign in before processing begins.</p></article>
-        <article class="step-card reveal"><span>02</span><div class="step-visual controls-visual"><i></i><i></i><i></i></div><h3>Set your audience and depth</h3><p>Choose the language, audience and level of explanation your presentation needs.</p></article>
-        <article class="step-card reveal"><span>03</span><div class="step-visual analyze-visual"><b>✦</b><i></i></div><h3>Generate a notes draft</h3><p>Get a starting point for each processed slide, shaped around your settings.</p></article>
-        <article class="step-card reveal"><span>04</span><div class="step-visual ready-visual"><b>✓</b><i></i></div><h3>Review, refine, rehearse</h3><p>Open the generated copy, check names and figures, adapt the wording and rehearse aloud.</p></article>
-      </div>
-    </section>
-
-    <section class="before-after-section">
-      <div class="section-heading compact"><span class="section-kicker">WHAT CHANGES</span><h2>Prepare the explanation your audience needs</h2></div>
-      <div class="before-after-grid reveal">
-        <div class="deck-card before"><div class="deck-top"><span>BEFORE</span><small>Slide 08</small></div><div class="fake-slide"><h4>Regional performance</h4><div class="fake-bars"><i></i><i></i><i></i><i></i></div><p>APAC · EMEA · Americas</p></div><div class="empty-notes"><span>Speaker notes</span><p>No notes on this slide</p></div></div>
-        <div class="transform-arrow" aria-hidden="true">→</div>
-        <div class="deck-card after"><div class="deck-top"><span>WITH NOTEPRESO</span><small>Slide 08</small></div><div class="fake-slide"><h4>Regional performance</h4><div class="fake-bars"><i></i><i></i><i></i><i></i></div><p>APAC · EMEA · Americas</p></div><div class="filled-notes"><span>Speaker notes</span><p>Start with APAC, where growth is strongest. Then contrast EMEA’s steadier trajectory before closing with the Americas…</p></div></div>
-      </div>
-    </section>
-
-    <section class="feature-section">
-      <div class="section-heading"><span class="section-kicker">BUILT FOR PRESENTING</span><h2>Adjust the explanation to your audience</h2></div>
-      <div class="feature-cards">
-        <article class="feature-card reveal"><span class="feature-icon">Aa</span><h3>Language & audience</h3><p>Shape the explanation for general, management, technical, regulatory, academic or student audiences.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">↕</span><h3>Depth & note length</h3><p>Keep notes concise for quick delivery or increase detail when the presentation needs more explanation.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">✦</span><h3>Custom instructions</h3><p>Add relevant context or a specific instruction for this presentation.</p></article>
-        <article class="feature-card reveal"><span class="feature-icon">P</span><h3>Notes in your PowerPoint</h3><p>Generated speaker notes are written to a copy of the presentation, while the original remains unchanged.</p></article>
-      </div>
-    </section>
-
-    <section class="pricing-teaser reveal">
-      <div><span class="section-kicker">START SMALL</span><h2>Review a preview<br>Choose the plan that fits your needs.</h2><p>Get {{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides. Pro provides a shared credit allowance for both apps.</p></div>
-      <div class="teaser-card"><div class="teaser-row"><span>Free preview</span><strong>{{ free_preview_slides }} slides</strong></div><div class="teaser-row"><span>Credit card</span><strong>Not required</strong></div><div class="teaser-row"><span>Full deck</span><strong>Pro</strong></div><a href="/pricing">See pricing <span aria-hidden="true">→</span></a></div>
-    </section>
-
-    <section class="faq-section" id="faq">
-      <div class="section-heading compact"><span class="section-kicker">FAQ</span><h2>Questions before you begin</h2></div>
-      <div class="faq-list"><details><summary>Can I create slides and speaker notes with the same account?<span>+</span></summary><p>Yes. Presentation creates a new deck from your source material. Speaker Notes adds notes to an existing PowerPoint. Presentation Generator requires Pro. Pro accounts share one subscription and credit balance across both apps.</p></details><details><summary>Does the AI usage number show my credit balance?<span>+</span></summary><p>No. AI usage measures model activity. Your account shows your AI Credits balance. Review the credit estimate before starting.</p></details>
-        <details><summary>What happens when I try NotePreso without an account?<span>+</span></summary><p>You can select a PowerPoint and configure the preview on the homepage. NotePreso does not start processing the file until you sign in or create an account.</p></details>
-        <details><summary>How much can I try for free?<span>+</span></summary><p>Get {{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides. Previews use Luna. Next reset: <span data-free-reset>shown in your local time when available</span>.</p></details>
-        <details><summary>What happens after the free preview?<span>+</span></summary><p>You can review or download the preview output. Use another free preview while your weekly quota remains; Pro provides full-deck processing according to your available credits.</p></details>
-        <details><summary>Does NotePreso change my original PowerPoint?<span>+</span></summary><p>No. Processing uses a working copy and produces a separate result file. The original upload is not overwritten.</p></details>
-        <details><summary>Can I still use the full workspace?<span>+</span></summary><p>Yes. After signing in, the workspace provides the full generation controls, presentation history and the account plan area.</p></details>
-      </div>
-    </section>
-
-    <section class="final-cta reveal">
-      <div class="final-orb" aria-hidden="true"></div><span class="section-kicker">YOUR NEXT DECK</span><h2>Your expertise<br>Clearly spoken</h2><button type="button" data-scroll-upload>Try NotePreso <span aria-hidden="true">→</span></button><p data-home-plan-copy="Your Pro subscription works across Speaker Notes and Presentation.">{{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides. No credit card required.</p>
     </section>
   </main>
 
-  <footer class="home-footer"><div class="footer-brand"><a class="np-brand" href="/"><span class="np-logo"><img src="/static/notepreso-brand-v2.png" alt="NotePreso"></span></a><p>Slides and speaker notes with one NotePreso account</p></div><div class="footer-links"><div><strong>Product</strong><a href="#how-it-works">How it works</a><a href="/pricing">Pricing</a><a href="/app">Workspace</a></div><div><strong>Help &amp; Legal</strong><a href="/support">Help</a><a href="/how-to">User guide</a><a href="/terms">Terms of Use</a><a href="/privacy">Privacy</a><a href="/refund-policy">Refund Policy</a></div></div><div class="footer-bottom"><span>NotePreso</span><span>by Actia Carbon</span></div></footer>
+  <footer id="np-global-footer" class="np-suite-footer">
+    <span class="np-suite-brand">NotePreso</span>
+    <nav aria-label="Footer navigation">
+      <a href="/">Home</a><a href="/pricing">Pricing</a><a href="/support">Help</a>
+      <a href="/how-to">Guide</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund-policy">Refund Policy</a>
+    </nav>
+  </footer>
 
   <div class="auth-modal hidden" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="auth-backdrop" data-auth-close></div>
@@ -273,11 +198,12 @@
 <script src="/static/notes-preview.js?v=1" defer></script>
 <script src="/static/preview-limit.js?v=local-reset-1" defer></script>
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>
-<script src="/static/preview-reset.js?v=1" defer></script><script src="/static/home.js?v=upload-progress-1" defer></script>
+<script src="/static/preview-reset.js?v=1" defer></script><script src="/static/home.js?v=suite-1" defer></script>
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>
 <script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
 <script src="/static/start-workflow.js?v=settings-2" defer></script><script src="/static/nora-support.js?v=1" defer></script>
+<script src="/static/home-suite.js?v=1" defer></script>
 </body>
 </html>
 

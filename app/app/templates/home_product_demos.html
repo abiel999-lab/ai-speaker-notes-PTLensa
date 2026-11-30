@@ -1,0 +1,84 @@
+{% set tools = [
+  ("presentation", "Presentation", "Create slides from a brief, a document, or your own content.", "https://presentation.notepreso.com/app?new=1", "Open Presentation", "Launch brief", "Review your slides", "brief.docx", "Product launch", "Launch outline", "Audience · Timeline · Goals"),
+  ("journal", "Journal to PPT", "Turn a research paper into a PowerPoint you can present.", "https://presentation.notepreso.com/app?tool=journal", "Open Journal to PPT", "Research paper", "Review the research deck", "research-paper.pdf", "Study findings", "Methods and results", "12-week observation"),
+  ("update", "Deck Update", "Revise an existing PowerPoint with new instructions or reference data.", "https://presentation.notepreso.com/deck-update", "Open Deck Update", "Existing slide and new data", "Compare the updated slide", "quarterly-sales.xlsx", "Revenue grew 18.4%", "Q3 revenue", "Updated from the spreadsheet"),
+  ("fixer", "PPT Fixer", "Make fonts, sizes, and alignment consistent across slides.", "https://fixer.notepreso.com/", "Open PPT Fixer", "Inconsistent slide styles", "Review the formatting changes", "quarterly-review.pptx", "Quarterly review", "Consistent styles", "Aptos · 28 pt · Left aligned"),
+  ("translation", "Translator", "Translate slide text and speaker notes into the language you choose.", "https://translation.notepreso.com/", "Open Translator", "English slide and notes", "Review the translated PowerPoint", "quarterly-review.pptx", "Pendapatan naik 18,4%", "Indonesian", "Slide text and speaker notes"),
+  ("notes", "Speaker Notes", "Add a clear speaking script to the slides you already have.", "/app", "Open Speaker Notes", "Slide without notes", "Review the speaking script", "quarterly-review.pptx", "Revenue grew 18.4%", "Speaker notes", "Lead with the 18.4% increase, then explain what drove it."),
+  ("qa", "Q&A Prep", "Practice likely audience questions with suggested answers and slide references.", "/app?tool=qa", "Open Q&A Prep", "Presentation for review", "Practice the likely questions", "quarterly-review.pptx", "What drove the growth?", "Suggested answer", "New subscriptions led the increase. See slide 4.")
+] %}
+<section class="suite-hero" id="product" aria-labelledby="suite-title">
+  <div class="suite-intro">
+    <h1 id="suite-title">Create, revise, and <span>present</span> with confidence.</h1>
+    <p>Build a PowerPoint from your material, update the slides you already have, and get ready for the room. All with one NotePreso account.</p>
+    <div class="suite-actions">
+      <a class="suite-button suite-button-main" href="#notepreso-apps">Explore the tools <span aria-hidden="true">↓</span></a>
+      <a class="suite-button suite-button-quiet" href="#try-card">Try free speaker notes <span aria-hidden="true">→</span></a>
+    </div>
+  </div>
+  <div class="suite-lab" data-suite-demo aria-label="Interactive NotePreso product examples">
+    <div class="suite-lab-head"><span class="suite-lab-title"><i aria-hidden="true"></i> Product demo</span><span>Sample data</span></div>
+    <div class="suite-tablist" role="tablist" aria-label="Choose a feature to preview">
+      {% for id, title, description, href, cta, source, action, filename, headline, result, detail in tools %}
+      <button type="button" role="tab" id="tab-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}" aria-controls="demo-{{ id }}" tabindex="{{ '0' if loop.first else '-1' }}">{{ title }}</button>
+      {% endfor %}
+    </div>
+    {% for id, title, description, href, cta, source, action, filename, headline, result, detail in tools %}
+    <section class="suite-demo-panel" id="demo-{{ id }}" role="tabpanel" tabindex="0" aria-labelledby="tab-{{ id }}" data-demo-panel{% if not loop.first %} hidden{% endif %}>
+      <div class="suite-demo-meta"><span>Example input</span><strong>{{ filename }}</strong></div>
+      <div class="suite-demo-scene scene-{{ id }}">
+        <div class="suite-mock-input">
+          <b>{{ source }}</b>
+          {% if id == "presentation" or id == "journal" %}
+          <div class="suite-paper" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <small>{{ 'Methods · Results · Conclusion' if id == 'journal' else 'Outline · Audience · Key dates' }}</small>
+          {% elif id == "update" or id == "translation" %}
+          <div class="suite-source-heading">Revenue grew {{ '12.1%' if id == 'update' else '18.4%' }}</div>
+          <small>{{ 'Previous figure' if id == 'update' else 'English · Slide 04' }}</small>
+          {% elif id == "fixer" %}
+          <div class="suite-source-heading irregular">Quarterly review</div><small>Mixed type and alignment</small>
+          {% elif id == "notes" %}
+          <div class="suite-source-heading">Q3 performance</div><small>No speaker notes</small>
+          {% else %}
+          <div class="suite-source-heading">Q3 performance</div><small>Revenue · Margin · Subscriptions</small>
+          {% endif %}
+        </div>
+        <span class="suite-demo-arrow" aria-hidden="true">→</span>
+        <div class="suite-mock-output">
+          <span class="suite-output-label">{{ result }}</span>
+          <strong>{{ headline }}</strong>
+          {% if id == "presentation" %}
+          <div class="suite-thumbnails" aria-hidden="true"><i></i><i></i><i></i></div>
+          {% elif id == "journal" or id == "update" %}
+          <div class="suite-mini-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          {% elif id == "fixer" %}
+          <div class="suite-type-specimen" aria-hidden="true"><i></i><i></i><i></i></div>
+          {% elif id == "translation" %}
+          <div class="suite-language-switch" aria-hidden="true"><i>EN</i><span>→</span><b>ID</b></div>
+          {% elif id == "notes" %}
+          <div class="suite-type-specimen" aria-hidden="true"><i></i><i></i><i></i></div>
+          {% endif %}
+          <small>{{ detail }}</small>
+        </div>
+      </div>
+      <div class="suite-demo-foot">
+        <div><strong>{{ action }}</strong><p>{{ description }}</p></div>
+        <a href="{{ href }}">{{ cta }} <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+    {% endfor %}
+    <button type="button" class="suite-replay" data-replay-demo hidden>↻ Replay demo</button>
+  </div>
+</section>
+
+<section class="suite-directory" id="notepreso-apps" aria-labelledby="suite-tools-heading">
+  <h2 id="suite-tools-heading">What are you working on?</h2>
+  <div class="suite-tool-grid">
+    {% for id, title, description, href, cta, source, action, filename, headline, result, detail in tools %}
+    <a class="suite-tool-card" href="{{ href }}">
+      <span class="suite-tool-icon" aria-hidden="true">{{ {"presentation":"▤","journal":"☷","update":"↻","fixer":"Aa","translation":"文","notes":"≡","qa":"?"}[id] }}</span>
+      <h3>{{ title }}</h3><p>{{ description }}</p><span class="suite-tool-arrow" aria-hidden="true">↗</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
