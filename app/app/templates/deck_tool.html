@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en">
+{% set chrome = "/assets" if workspace_product == "updater" else "/static" %}
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -7,14 +8,14 @@
   <title>{% if tool == "update" %}Deck Update{% else %}PPT Fixer{% endif %} | NotePreso</title>
   <link rel="icon" type="image/png" href="/static/notepreso-favicon-original.png">
   <link rel="stylesheet" href="/static/app.css?v=workspace-blue-1">
-  <link rel="stylesheet" href="/static/site-chrome.css?v=audit-closeout-1">
+  <link rel="stylesheet" href="{{ chrome }}/site-chrome.css?v=audit-closeout-1">
   <link rel="stylesheet" href="/static/deck-tools.css?v=jobs-1">
 </head>
-<body class="deck-workspace-page">
+<body class="deck-workspace-page"{% if workspace_product == 'fixer' %} data-np-sync-workspace{% endif %}>
 <header class="topbar">
   <nav class="nav" aria-label="Primary navigation">
-    <a class="brand" href="/" aria-label="NotePreso home"><span class="workspace-logo"><img src="/static/notepreso-brand-v2.png" alt="NotePreso"></span></a>
-    <div class="nav-links"><a href="/app">Speaker Notes</a><a href="https://presentation.notepreso.com/app">Presentation</a><a href="https://translation.notepreso.com/">Translation</a><a href="/support">Help</a></div>
+    <a class="brand" href="https://notepreso.com/" aria-label="NotePreso home"><span class="workspace-logo"><img src="/static/notepreso-brand-v2.png" alt="NotePreso"></span></a>
+    <div class="nav-links"><a href="https://notepreso.com/app">Speaker Notes</a><a href="https://presentation.notepreso.com/app">Presentation</a><a href="https://translation.notepreso.com/">Translation</a><a href="https://notepreso.com/support">Help</a></div>
   </nav>
 </header>
 <main class="deck-workspace-main" id="workspace-main">
@@ -24,6 +25,6 @@
 <script src="/static/deck-handoff.js?v=1" defer></script>
 <script src="/static/deck-jobs.js?v=1" defer></script>
 <script src="/static/deck-editor.js?v=jobs-1" defer></script>
-<script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
+<script src="{{ chrome }}/site-chrome.js?v=workspace-docs-20261119" defer></script>
 </body>
 </html>

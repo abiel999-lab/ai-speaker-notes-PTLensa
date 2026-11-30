@@ -3,9 +3,11 @@
   const notes = 'https://notepreso.com';
   const presentation = 'https://presentation.notepreso.com';
   const translation = 'https://translation.notepreso.com';
+  const fixer = 'https://fixer.notepreso.com';
+  const isFixer = location.hostname === 'fixer.notepreso.com';
   const isPresentation = location.hostname === 'presentation.notepreso.com';
   const isTranslation = location.hostname === 'translation.notepreso.com';
-  const productHome = (isTranslation ? translation : isPresentation ? presentation : notes) + '/';
+  const productHome = (isTranslation ? translation : isPresentation ? presentation : isFixer ? fixer : notes) + '/';
   const home = ['Home', notes + '/'];
   const primary = isPresentation ? [['Projects', presentation + '/app'], ['Pricing', notes + '/pricing']]
     : isTranslation ? [['Pricing', notes + '/pricing']]
@@ -14,23 +16,22 @@
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
     ['Translation', translation + '/', 'Translate slides and speaker notes'],
-    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint'],
-    ['Deck Update', notes + '/deck-update', 'Revise an existing PowerPoint with new content']];
+    ['PPT Fixer', fixer + '/', 'Apply formatting changes to your PowerPoint']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
-  const destinations = [home, ...primary, ...products, ...secondary];
-  function footer() {
-    const originals = [...document.querySelectorAll('footer')].filter(node => node.id !== 'np-global-footer' && !node.closest('dialog, [role="dialog"], .creative-review'));
-    if (!originals.length) return;
-    originals.forEach(node => { node.dataset.npReplacedFooter = 'true'; });
-    if (document.getElementById('np-global-footer')) return;
-    const result = document.createElement('footer'); result.id = 'np-global-footer';
-    const brand = document.createElement('a'); brand.href = productHome; brand.setAttribute('aria-label', 'NotePreso home');
-    brand.textContent = 'NotePreso';
-    const nav = document.createElement('nav'); nav.setAttribute('aria-label', 'Footer navigation');
-    destinations.forEach(([label, href]) => { const a = document.createElement('a'); a.textContent = label; a.href = href; nav.append(a); });
-    const identity = document.createElement('p'); identity.textContent = 'NotePreso · by Actia Carbon';
-    result.append(brand, nav, identity); document.body.append(result);
-  }
+  const sharedPath = isPresentation ? '/assets/' : '/static/';
+  const shared = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = sharedPath + 'suite-shared.js?v=1';
+    script.onload = () => resolve(window.NotePresoSuite);
+    script.onerror = reject;
+    document.head.append(script);
+  });
+  shared.catch(() => {});
+  const suiteStyles = document.createElement('link');
+  suiteStyles.rel = 'stylesheet';
+  suiteStyles.href = sharedPath + 'suite-shared.css?v=1';
+  document.head.append(suiteStyles);
+  function footer() { void shared.then(suite => suite.footer()).catch(() => {}); }
   const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const header = document.createElement('header'); header.id = 'np-global-header';
   const shadow = header.attachShadow({mode:'open'});
@@ -182,54 +183,23 @@
   async function refreshSession() {
     if(sessionBusy)return;sessionBusy=true;
     try {
-      const response=await fetch(isPresentation?'/api/session':'/api/v1/auth/me',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+      const response=await fetch(location.pathname === '/deck-update' ? '/_notepreso/updater-session' : '/api/session',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
       if(!response.ok)throw Error('Session unavailable');const data=await response.json();
-      const authenticated=isPresentation?!!data.user:!!data.authenticated;
-      const next={authenticated,name:isPresentation?(data.user?.name||'Your account'):(data.display_name||data.username||'Your account'),plan:''};
-      csrf=isPresentation?(data.csrfToken||''):(data.csrf_token||'');
+      const updater = location.pathname === '/deck-update';
+      const authenticated=updater ? !!data.authenticated : !!data.user;
+      const next={authenticated,name:updater ? (data.display_name||data.username||'Your account') : (data.user?.name||'Your account'),plan:''};
+      csrf=updater ? (data.csrf_token||'') : (data.csrfToken||'');
       if(authenticated){
-        try{const res=await fetch(isPresentation?'/api/platform/account':'/api/v1/account/plan',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});if(res.ok){const value=await res.json(),plan=isPresentation?value.account?.plan:value.plan;if(['free','pro'].includes(plan))next.plan=plan==='pro'?'Pro':'Free';}}catch(_){}
+        try{const res=await fetch(updater ? '/api/v1/account/plan' : '/api/platform/account',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});if(res.ok){const value=await res.json(),plan=updater ? value.plan : value.account?.plan;if(['free','pro'].includes(plan))next.plan=plan==='pro'?'Pro':'Free';}}catch(_){}
       }
       if(JSON.stringify(session)!==JSON.stringify(next)){session=next;renderSession();}
     } catch (_) { if(session===null)renderSession(); }
     finally {sessionBusy=false;}
   }
-  async function logoutRequest(url, token='') {
-    const response = await fetch(url, {
-      method: 'POST', credentials: 'include',
-      headers: token ? {'X-CSRF-Token':token} : {},
-    });
-    if (!response.ok) throw Error('Sign out unavailable');
-    return response.json();
-  }
   async function signOut(button) {
     button.disabled = true;
-    try {
-      let keycloak;
-      if (isPresentation) {
-        keycloak = await logoutRequest(notes + '/_notepreso/logout-notes');
-        await logoutRequest('/api/auth/logout', csrf);
-      } else {
-        const response = await fetch(presentation + '/_notepreso/logout-session', {
-          credentials: 'include', cache: 'no-store',
-        });
-        if (!response.ok) throw Error('Presentation session unavailable');
-        const current = await response.json();
-        if (current.user) {
-          if (!current.csrfToken) throw Error('Presentation session cannot be signed out');
-          await logoutRequest(presentation + '/_notepreso/logout-presentation', current.csrfToken);
-        }
-        keycloak = await logoutRequest('/api/v1/auth/logout', csrf);
-      }
-      const redirect = new URL(keycloak.redirect_url || '/', notes);
-      if (isPresentation && redirect.origin === 'https://login.notepreso.com') {
-        redirect.searchParams.set('post_logout_redirect_uri', presentation + '/');
-      }
-      location.assign(redirect.href);
-    } catch (_) {
-      button.disabled = false;
-      button.textContent = 'Retry sign out';
-    }
+    try { await (await shared).signOut(); }
+    catch { button.disabled = false; button.textContent = 'Retry sign out'; }
   }
   shadow.addEventListener('click', event => {
     const target = event.target;
@@ -352,9 +322,10 @@
   let scheduled=false;
   function openDeckTool(route, getFile, button) {
     const nonce = crypto.randomUUID();
-    const tool = window.open(notes + route + '#handoff=' + nonce, '_blank');
+    const targetOrigin = route === '/deck-update' ? presentation : notes;
+    const tool = window.open(targetOrigin + route + '#handoff=' + nonce, '_blank');
     if (!tool) {
-      location.assign(notes + route);
+      location.assign(targetOrigin + route);
       return;
     }
 
@@ -368,11 +339,11 @@
     };
     const send = () => {
       if (!ready || !file) return;
-      tool.postMessage({type: 'notepreso:deck', nonce, file}, notes);
+      tool.postMessage({type: 'notepreso:deck', nonce, file}, targetOrigin);
       stop();
     };
     function onReady(event) {
-      if (event.source !== tool || event.origin !== notes || event.data?.nonce !== nonce ||
+      if (event.source !== tool || event.origin !== targetOrigin || event.data?.nonce !== nonce ||
           event.data.type !== 'notepreso:ready') return;
       ready = true;
       send();
@@ -439,7 +410,7 @@
     if (!shortcuts || shortcuts.querySelector('[data-np-update-import]')) return;
     shortcuts.setAttribute('data-deck-shortcuts', '');
     const launch = document.createElement('a');
-    launch.href = notes + '/deck-update';
+    launch.href = presentation + '/deck-update';
     launch.className = 'deck-update-shortcut';
     launch.dataset.npUpdateImport = '';
     launch.innerHTML = '<span class="shortcut-icon" aria-hidden="true">↻</span><span><strong>Update a PowerPoint</strong><small>Revise an existing PPTX</small></span><span aria-hidden="true">→</span>';

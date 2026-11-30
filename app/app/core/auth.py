@@ -35,6 +35,7 @@ class SessionIdentity:
     email: str | None = None
     display_name: str | None = None
     email_verified: bool = False
+    issued_at: float = 0
 
     @property
     def owner_key(self) -> str:
@@ -64,7 +65,8 @@ class SessionManager:
         display_name: str | None = None,
         email_verified: bool = False,
     ) -> tuple[str, SessionIdentity]:
-        now = int(time.time())
+        issued_at = time.time()
+        now = int(issued_at)
         identity = SessionIdentity(
             username=username,
             csrf=secrets.token_urlsafe(24),
@@ -74,12 +76,13 @@ class SessionManager:
             email=email,
             display_name=display_name,
             email_verified=email_verified,
+            issued_at=issued_at,
         )
         payload = {
             "u": identity.username,
             "c": identity.csrf,
             "t": identity.terms_version,
-            "iat": now,
+            "iat": issued_at,
             "exp": identity.expires_at,
             "s": identity.subject,
             "e": identity.email,
@@ -114,6 +117,7 @@ class SessionManager:
             csrf = str(payload["c"])
             terms_version = str(payload["t"])
             expires_at = int(payload["exp"])
+            issued_at = float(payload.get("iat", 0))
             subject = str(payload["s"]) if payload.get("s") else None
             email = str(payload["e"]) if payload.get("e") else None
             display_name = str(payload["n"]) if payload.get("n") else None
@@ -121,7 +125,7 @@ class SessionManager:
             return None
         if expires_at < int(time.time()):
             return None
-        return SessionIdentity(username, csrf, terms_version, expires_at, subject, email, display_name, payload.get("ev") is True)
+        return SessionIdentity(username, csrf, terms_version, expires_at, subject, email, display_name, payload.get("ev") is True, issued_at)
 
 
 class LoginRateLimiter:
@@ -170,7 +174,11 @@ def request_identity(request: Request) -> SessionIdentity | None:
     if not settings.auth_enabled:
         return SessionIdentity("local-user", "", settings.terms_version, int(time.time()) + 3600, "local-user", None, "Local User")
     manager: SessionManager = request.app.state.session_manager
-    return manager.parse(request.cookies.get(COOKIE_NAME))
+    identity = manager.parse(request.cookies.get(COOKIE_NAME))
+    suite = getattr(request.app.state, "suite_sessions", None)
+    if identity is not None and suite and suite.is_revoked(identity.owner_key, identity.issued_at):
+        return None
+    return identity
 
 
 def require_identity(request: Request) -> SessionIdentity:

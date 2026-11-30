@@ -3,9 +3,11 @@
   const notes = 'https://notepreso.com';
   const presentation = 'https://presentation.notepreso.com';
   const translation = 'https://translation.notepreso.com';
+  const fixer = 'https://fixer.notepreso.com';
+  const isFixer = location.hostname === 'fixer.notepreso.com';
   const isPresentation = location.hostname === 'presentation.notepreso.com';
   const isTranslation = location.hostname === 'translation.notepreso.com';
-  const productHome = (isTranslation ? translation : isPresentation ? presentation : notes) + '/';
+  const productHome = (isTranslation ? translation : isPresentation ? presentation : isFixer ? fixer : notes) + '/';
   const home = ['Home', notes + '/'];
   const primary = isPresentation ? [['Projects', presentation + '/app'], ['Pricing', notes + '/pricing']]
     : isTranslation ? [['Pricing', notes + '/pricing']]
@@ -14,23 +16,22 @@
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
     ['Translation', translation + '/', 'Translate slides and speaker notes'],
-    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint'],
-    ['Deck Update', notes + '/deck-update', 'Revise an existing PowerPoint with new content']];
+    ['PPT Fixer', fixer + '/', 'Apply formatting changes to your PowerPoint']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
-  const destinations = [home, ...primary, ...products, ...secondary];
-  function footer() {
-    const originals = [...document.querySelectorAll('footer')].filter(node => node.id !== 'np-global-footer' && !node.closest('dialog, [role="dialog"]'));
-    if (!originals.length) return;
-    originals.forEach(node => { node.dataset.npReplacedFooter = 'true'; });
-    if (document.getElementById('np-global-footer')) return;
-    const result = document.createElement('footer'); result.id = 'np-global-footer';
-    const brand = document.createElement('a'); brand.href = productHome; brand.setAttribute('aria-label', 'NotePreso home');
-    brand.textContent = 'NotePreso';
-    const nav = document.createElement('nav'); nav.setAttribute('aria-label', 'Footer navigation');
-    destinations.forEach(([label, href]) => { const a = document.createElement('a'); a.textContent = label; a.href = href; nav.append(a); });
-    const identity = document.createElement('p'); identity.textContent = 'NotePreso · by Actia Carbon';
-    result.append(brand, nav, identity); document.body.append(result);
-  }
+  const sharedPath = isPresentation ? '/assets/' : '/static/';
+  const shared = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = sharedPath + 'suite-shared.js?v=1';
+    script.onload = () => resolve(window.NotePresoSuite);
+    script.onerror = reject;
+    document.head.append(script);
+  });
+  shared.catch(() => {});
+  const suiteStyles = document.createElement('link');
+  suiteStyles.rel = 'stylesheet';
+  suiteStyles.href = sharedPath + 'suite-shared.css?v=1';
+  document.head.append(suiteStyles);
+  function footer() { void shared.then(suite => suite.footer()).catch(() => {}); }
   const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const header = document.createElement('header'); header.id = 'np-global-header';
   const shadow = header.attachShadow({mode:'open'});
@@ -44,9 +45,7 @@
   const productLink = (entry) => {
     const [name, href, hint] = entry;
     const destination = new URL(href);
-    const toolPages = ['/ppt-fixer', '/deck-update'];
-    const active = destination.origin === location.origin && (toolPages.includes(location.pathname) ?
-      destination.pathname === location.pathname : !toolPages.includes(destination.pathname));
+    const active = destination.origin === location.origin && (isFixer || destination.pathname === '/app');
     const icon = name === 'Speaker Notes' ? '<path d="M5 4h14v13H9l-4 3zM8 8h8M8 12h6"/>' :
       name === 'Presentation' ? '<path d="M3 5h18v12H3zM12 17v4M8 21h8M8 13l3-3 2 2 3-4"/>' :
       '<path d="M3 5h11M8 3v2m4 0c0 5-4 8-8 10m2-7c2 3 4 5 7 6m1 6 4-10 4 10m-6-3h4"/>';
@@ -69,8 +68,8 @@
     </details>
   </nav>`;
 
-  const workspace = isTranslation ? '/' : isPresentation ? '/app' : notes + '/app';
-  const login = isTranslation ? '/auth/login' : isPresentation ? '/api/auth/login'
+  const workspace = isFixer ? '/' : notes + '/app';
+  const login = isFixer ? (location.pathname === '/how-to' ? '/auth/suite/start?page=guide' : '/auth/suite/start') : isTranslation ? '/auth/login' : isPresentation ? '/api/auth/login'
     : '/auth/login?return_to=' + encodeURIComponent(location.pathname);
   const assetPath = isPresentation ? '/assets/' : '/static/';
   const controlsStyle = document.createElement('link');
@@ -179,45 +178,14 @@
         try{const res=await fetch(isPresentation?'/api/platform/account':'/api/v1/account/plan',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});if(res.ok){const value=await res.json(),plan=isPresentation?value.account?.plan:value.plan;if(['free','pro'].includes(plan))next.plan=plan==='pro'?'Pro':'Free';}}catch(_){}
       }
       if(JSON.stringify(session)!==JSON.stringify(next)){session=next;renderSession();}
+      void shared.then(suite => suite.syncAccount(data)).catch(() => {});
     } catch (_) { if(session===null)renderSession(); }
     finally {sessionBusy=false;}
   }
-  async function logoutRequest(url, token='') {
-    const response = await fetch(url, {
-      method: 'POST', credentials: 'include',
-      headers: token ? {'X-CSRF-Token':token} : {},
-    });
-    if (!response.ok) throw Error('Sign out unavailable');
-    return response.json();
-  }
   async function signOut(button) {
     button.disabled = true;
-    try {
-      let keycloak;
-      if (isPresentation) {
-        keycloak = await logoutRequest(notes + '/_notepreso/logout-notes');
-        await logoutRequest('/api/auth/logout', csrf);
-      } else {
-        const response = await fetch(presentation + '/_notepreso/logout-session', {
-          credentials: 'include', cache: 'no-store',
-        });
-        if (!response.ok) throw Error('Presentation session unavailable');
-        const current = await response.json();
-        if (current.user) {
-          if (!current.csrfToken) throw Error('Presentation session cannot be signed out');
-          await logoutRequest(presentation + '/_notepreso/logout-presentation', current.csrfToken);
-        }
-        keycloak = await logoutRequest('/api/v1/auth/logout', csrf);
-      }
-      const redirect = new URL(keycloak.redirect_url || '/', notes);
-      if (isPresentation && redirect.origin === 'https://login.notepreso.com') {
-        redirect.searchParams.set('post_logout_redirect_uri', presentation + '/');
-      }
-      location.assign(redirect.href);
-    } catch (_) {
-      button.disabled = false;
-      button.textContent = 'Retry sign out';
-    }
+    try { await (await shared).signOut(); }
+    catch { button.disabled = false; button.textContent = 'Retry sign out'; }
   }
   shadow.addEventListener('click', event => {
     const target = event.target;

@@ -31,7 +31,10 @@ def identity(request):
  if request.cookies.get(SIGNED_OUT_COOKIE):return None
  try:
   who=SESSIONS.parse(request.cookies.get(COOKIE))
-  if who and who.terms_version=='translation-v1' and str(UUID(who.subject))==who.subject:return who
+  if who and who.terms_version=='translation-v1' and str(UUID(who.subject))==who.subject:
+   with auth_database() as db:
+    revoked=db.execute('SELECT 1 FROM revoked_sessions WHERE session=? AND expires>?',(hashlib.sha256(who.csrf.encode()).hexdigest(),int(time.time()))).fetchone()
+   if not revoked:return who
   return None
  except Exception:return None
 def job_path(job):
@@ -144,7 +147,9 @@ def reconcile_loop():
    except Exception:continue
 @asynccontextmanager
 async def lifespan(app):
- with auth_database() as db:db.execute('CREATE TABLE IF NOT EXISTS used_tickets (jti TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
+ with auth_database() as db:
+  db.execute('CREATE TABLE IF NOT EXISTS used_tickets (jti TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
+  db.execute('CREATE TABLE IF NOT EXISTS revoked_sessions (session TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
  for file in ROOT.glob('*/job.json'):
   d=read(file.parent)
   if d['status'] in {'queued','processing','reconciling'}:enqueue(file.parent.name)
@@ -190,7 +195,7 @@ def home(request:Request):
   # SSO returns a ticket in the fragment. Complete it before checking access.
   state=LOGIN.parse(request.cookies.get(LOGIN_COOKIE))
   if state:
-   return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Signing in | NotePreso</title></head><body><p id="sign-in-status" role="status">Completing sign-inâ€¦</p><script src="/static/callback.js" defer></script></body></html>')
+   return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Signing in | NotePreso</title></head><body><p id="sign-in-status" role="status">Completing sign-inâ€¦</p><script src="/static/callback.js?v=suite-guide-1" defer></script></body></html>')
   return login()
  try:
   snapshot=billing('account',who.subject)
@@ -206,8 +211,9 @@ def languages():return {'languages':LANGUAGES}
 @app.get('/app.js')
 def javascript():return FileResponse(Path(__file__).parent/'workspace.js',media_type='application/javascript')
 @app.get('/auth/login')
-def login():
- state=secrets.token_urlsafe(32);cookie,_=LOGIN.issue(state,subject=state,terms_version='translation-login-v1')
+def login(page:str=""):
+ destination='translation-login-guide-v1' if page=='guide' else 'translation-login-v1'
+ state=secrets.token_urlsafe(32);cookie,_=LOGIN.issue(state,subject=state,terms_version=destination)
  res=RedirectResponse('https://notepreso.com/auth/translation/connect?state='+state,status_code=303)
  res.set_cookie(LOGIN_COOKIE,cookie,max_age=600,**AUTH_COOKIE_OPTIONS)
  res.delete_cookie(SIGNED_OUT_COOKIE,**AUTH_COOKIE_OPTIONS)
@@ -228,17 +234,21 @@ async def complete(request:Request):
    db.execute('DELETE FROM used_tickets WHERE expires<?',(int(time.time()),));db.execute('INSERT INTO used_tickets VALUES (?,?)',(value['jti'],value['exp']))
  except Exception:return JSONResponse({'detail':'Sign-in expired or could not be confirmed. Start sign-in again.'},status_code=400)
  token,who=SESSIONS.issue(value['sub'],subject=value['sub'],terms_version='translation-v1')
- res=JSONResponse({'authenticated':True,'csrf_token':who.csrf});res.set_cookie(COOKIE,token,max_age=30*86400,secure=True,httponly=True,samesite='lax',path='/');res.delete_cookie(LOGIN_COOKIE,path='/',secure=True,httponly=True,samesite='lax');return res
+ res=JSONResponse({'authenticated':True,'csrf_token':who.csrf,'next':'/how-to' if state.terms_version=='translation-login-guide-v1' else '/'});res.set_cookie(COOKIE,token,max_age=30*86400,secure=True,httponly=True,samesite='lax',path='/');res.delete_cookie(LOGIN_COOKIE,path='/',secure=True,httponly=True,samesite='lax');return res
 @app.get('/api/session')
 def session(request:Request):
  who=request.state.identity
- return {'authenticated':bool(who),'csrf_token':who.csrf if who else None,'display_name':who.display_name if who else None}
+ return {'authenticated':bool(who),'csrf_token':who.csrf if who else None,'display_name':who.display_name if who else None,'subject':who.subject if who else None}
 @app.get('/api/account')
 def account(request:Request):
  try:return billing('account',request.state.identity.subject)
  except Exception:raise HTTPException(503,'Account information is temporarily unavailable') from None
 @app.post('/api/auth/logout')
-def logout():
+def logout(request:Request):
+ who=request.state.identity
+ with auth_database() as db:
+  db.execute('DELETE FROM revoked_sessions WHERE expires<=?',(int(time.time()),))
+  db.execute('INSERT OR REPLACE INTO revoked_sessions VALUES (?,?)',(hashlib.sha256(who.csrf.encode()).hexdigest(),int(time.time())+30*86400))
  res=JSONResponse({'ok':True})
  res.delete_cookie(COOKIE,**AUTH_COOKIE_OPTIONS)
  res.delete_cookie(LOGIN_COOKIE,**AUTH_COOKIE_OPTIONS)

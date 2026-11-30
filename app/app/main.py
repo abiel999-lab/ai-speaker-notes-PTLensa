@@ -20,6 +20,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
 from app.api.deck_tools import router as deck_tools_router
+from app.api.suite_routes import RELOGIN_COOKIE, host_product, legacy_product_redirect, router as suite_router
+from app.core.suite_state import SuiteState
+from app.core.suite_guides import FOOTER, GUIDES
 from app.api.platform_routes import router as platform_router
 from app.api.account_routes import router as account_router
 from app.api.billing_routes import router as billing_router, sandbox_account_allowed
@@ -95,6 +98,8 @@ async def lifespan(app: FastAPI):
     )
 
     app.state.settings = settings
+    app.state.suite_sessions = SuiteState(settings.storage_dir)
+    app.state.suite_templates = templates
     app.state.db = db
 
     entitlements = EntitlementService(db, settings)
@@ -175,6 +180,7 @@ app.include_router(billing_router)
 app.include_router(platform_router)
 app.include_router(document_router)
 app.include_router(deck_tools_router)
+app.include_router(suite_router)
 app.include_router(router)
 app.include_router(chat_router)
 app.include_router(general_chat_router)
@@ -231,13 +237,17 @@ async def request_and_security_middleware(request: Request, call_next):
         return maintenance
     request_id = str(uuid.uuid4())
     started = time.perf_counter()
+    if request.url.path == "/" and request.cookies.get(RELOGIN_COOKIE) and not host_product(request):
+        response = RedirectResponse("/auth/login?return_to=/app", status_code=303)
+        response.delete_cookie(RELOGIN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return response
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
 
     if response.status_code < 400 and not request.url.path.startswith(("/auth", "/api/v1/auth")):
         manager = getattr(request.app.state, "session_manager", None)
         renewed = manager.renew(request.cookies.get("asn_session")) if manager else None
-        if renewed:
+        if renewed and request_identity(request):
             response.set_cookie("asn_session", renewed, max_age=manager.max_age_seconds,
                                 httponly=True, secure=settings.app_env == "production", samesite="lax", path="/")
 
@@ -280,6 +290,8 @@ async def request_and_security_middleware(request: Request, call_next):
     if eligible(request.url.hostname, request.url.path, response.headers.get("content-type", "")):
         response.headers["Content-Security-Policy"] = extend_csp(response.headers["Content-Security-Policy"])
 
+    if request.url.path.startswith("/auth/suite/logout/"):
+        response.headers["Content-Security-Policy"] += "; form-action https://login.notepreso.com"
     response.headers["Cache-Control"] = "no-store"
 
     logger.info(
@@ -398,18 +410,16 @@ def login_page(request: Request):
 
 @app.get("/how-to", response_class=HTMLResponse)
 def how_to(request: Request):
-    identity = request_identity(request)
+    host = request.headers.get("host", "").lower()
+    product = {
+        "presentation.notepreso.com": "presentation",
+        "translation.notepreso.com": "translation",
+        "fixer.notepreso.com": "fixer",
+    }.get(host, "notes")
     return templates.TemplateResponse(
-        request=request,
-        name="how_to.html",
-        context={
-            "app_name": settings.app_name,
-            "version": get_app_version(),
-            "max_upload_mb": settings.max_upload_mb,
-            "auth_enabled": settings.auth_enabled,
-            "authenticated": identity is not None,
-            "username": (identity.display_name or identity.username) if identity else None,
-        },
+        request=request, name="suite_guide.html",
+        context={"product": product, "guide": GUIDES[product], "footer": FOOTER,
+                 "assets": "/assets" if product == "presentation" else "/static"},
     )
 
 
@@ -624,16 +634,26 @@ app.include_router(translation_router)
 
 @app.get("/ppt-fixer", response_class=HTMLResponse)
 @app.get("/deck-update", response_class=HTMLResponse)
+@app.get("/_notepreso/fixer", response_class=HTMLResponse, include_in_schema=False)
 def deck_tool_page(request: Request):
+    fixer = request.url.path in {"/ppt-fixer", "/_notepreso/fixer"}
+    product = "fixer" if fixer else "updater"
+    origin_product = host_product(request)
+    if origin_product and origin_product != product:
+        raise HTTPException(status_code=404)
+    if not origin_product:
+        redirect = legacy_product_redirect(request, product)
+        if redirect:
+            return redirect
     if settings.auth_enabled and request_identity(request) is None:
         target = quote(request.url.path, safe="")
-        login = "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
+        login = "/auth/suite/start" if origin_product else (
+            "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
+        )
         return RedirectResponse(login, status_code=303)
     return templates.TemplateResponse(
         request=request,
         name="deck_tool.html",
-        context={
-            "tool": "fix" if request.url.path == "/ppt-fixer" else "update",
-            "upload_mb": min(settings.max_upload_mb, 30),
-        },
+        context={"tool": "fix" if fixer else "update", "upload_mb": min(settings.max_upload_mb, 30),
+                 "workspace_product": origin_product},
     )

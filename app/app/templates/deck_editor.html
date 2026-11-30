@@ -72,7 +72,7 @@
           <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Apply formatting{% endif %}</button>
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
-        <a class="deck-secondary" id="deck-editor-signin" href="/auth/login?return_to=%2Fauth%2Fpopup-complete" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
+        <a class="deck-secondary" id="deck-editor-signin" href="{{ '/auth/suite/start' if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
       </form>
     </section>
 

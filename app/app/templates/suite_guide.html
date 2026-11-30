@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ guide.title }} | NotePreso</title>
+<meta name="description" content="{{ guide.description }}">
+<link rel="stylesheet" href="{{ assets }}/site-chrome.css">
+<link rel="stylesheet" href="{{ assets }}/suite-shared.css?v=1">
+<script src="{{ assets }}/site-chrome.js?v=suite-1" defer></script>
+{% if product != 'fixer' %}
+<link rel="stylesheet" href="{{ assets }}/nora-support.css">
+<script src="{{ assets }}/nora-support.js" defer></script>
+{% endif %}
+</head>
+<body{% if product in ['translation','fixer'] %} data-np-sync-guide{% endif %}>
+<header class="topbar np-guide-header"><nav aria-label="Primary navigation"><a href="https://notepreso.com/">NotePreso</a><a href="{{ guide.workspace }}">Open workspace</a></nav></header>
+<main class="np-guide" id="guide-main">
+  <div class="np-guide-heading">
+    <h1>{{ guide.title }}</h1>
+    <p>{{ guide.description }}</p>
+    <a class="np-guide-action" href="{{ guide.workspace }}">Open workspace</a>
+  </div>
+  {% for title, steps in guide.sections %}
+  <section class="np-guide-section" aria-labelledby="guide-section-{{ loop.index }}">
+    <h2 id="guide-section-{{ loop.index }}">{{ title }}</h2>
+    <ol>{% for step in steps %}<li>{{ step }}</li>{% endfor %}</ol>
+  </section>
+  {% endfor %}
+</main>
+<footer id="np-global-footer" class="np-suite-footer">
+  <span class="np-suite-brand">NotePreso</span>
+  <nav aria-label="Footer navigation">{% for label, href in footer %}<a href="{{ href }}">{{ label }}</a>{% endfor %}</nav>
+</footer>
+</body>
+</html>

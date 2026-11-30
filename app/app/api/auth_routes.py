@@ -17,7 +17,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app.core.oidc import OIDC_LOGIN_TTL_SECONDS
 from pydantic import BaseModel, Field
 
-from app.core.auth import COOKIE_NAME, request_identity
+from app.core.auth import COOKIE_NAME, request_identity, verify_csrf
+from app.api.suite_routes import FLOW_COOKIE, NOTES, cookie_options, host_product
 from app.domain.models import JobStatus
 from app.core.job_store import JobNotFoundError
 
@@ -45,6 +46,7 @@ class LoginRequest(BaseModel):
 
 class AuthStatus(BaseModel):
     authenticated: bool
+    subject: str | None = None
     username: str | None = None
     display_name: str | None = None
     email: str | None = None
@@ -101,6 +103,7 @@ def me(request: Request) -> AuthStatus:
     identity = request_identity(request)
     return AuthStatus(
         authenticated=identity is not None,
+        subject=identity.subject if identity else None,
         username=identity.username if identity else None,
         display_name=identity.display_name if identity else None,
         email=identity.email if identity else None,
@@ -271,7 +274,7 @@ def keycloak_callback(request: Request, code: str | None = None, state: str | No
         request.app.state.db.ensure_subscription(subject)
         request.app.state.db.audit("login", owner=subject, resource_type="session")
 
-    token, _ = request.app.state.session_manager.issue(
+    token, session = request.app.state.session_manager.issue(
         username,
         terms_version=settings.terms_version,
         subject=subject,
@@ -279,6 +282,9 @@ def keycloak_callback(request: Request, code: str | None = None, state: str | No
         display_name=display_name,
         email_verified=claims.get("email_verified") is True,
     )
+    suite = getattr(request.app.state, "suite_sessions", None)
+    if suite:
+        suite.put("oidc_hint", session.csrf, id_token, settings.persistent_session_hours * 3600)
     response = RedirectResponse(str(stored.get("return_to") or "/"), status_code=303)
     response.delete_cookie(OIDC_COOKIE_NAME, path="/auth")
     response.set_cookie(
@@ -297,6 +303,8 @@ def keycloak_callback(request: Request, code: str | None = None, state: str | No
 def logout(request: Request, response: Response) -> LogoutResponse:
     settings = request.app.state.settings
     identity = request_identity(request)
+    if identity is not None:
+        verify_csrf(request, identity)
     if request.app.state.db is not None and identity is not None:
         request.app.state.db.audit("logout", owner=identity.owner_key, resource_type="session")
     response.delete_cookie(
@@ -306,5 +314,18 @@ def logout(request: Request, response: Response) -> LogoutResponse:
         httponly=True,
         samesite="lax",
     )
-    redirect_url = request.app.state.oidc_client.logout_url() if settings.keycloak_enabled else "/login"
+    response.delete_cookie(FLOW_COOKIE, **cookie_options(request))
+    redirect_url = "/login"
+    if settings.keycloak_enabled:
+        suite = getattr(request.app.state, "suite_sessions", None)
+        if request.headers.get("host", "").split(":")[0] in {"notepreso.com", "www.notepreso.com", "fixer.notepreso.com", "presentation.notepreso.com"} and suite:
+            fields = {"client_id": settings.keycloak_client_id, "post_logout_redirect_uri": NOTES + "/"}
+            if identity:
+                suite.revoke(identity.owner_key, settings.persistent_session_hours * 3600)
+                hint = suite.consume("oidc_hint", identity.csrf)
+                if hint:
+                    fields["id_token_hint"] = hint
+            redirect_url = NOTES + "/auth/suite/logout/" + suite.issue("logout", fields, 90)
+        else:
+            redirect_url = request.app.state.oidc_client.logout_url()
     return LogoutResponse(redirect_url=redirect_url)

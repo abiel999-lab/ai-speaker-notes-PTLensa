@@ -67,7 +67,7 @@
     <section class="pricing-hero">
       <span class="section-kicker">PRICING</span>
       <h1>Start free. Go Pro when <br><span>the deck matters.</span></h1>
-      <p>Create slides in Presentation, add notes in Speaker Notes, and translate your PowerPoint with Translator. All three apps share your Pro subscription and AI Credits balance.</p>
+      <p>Start with Speaker Notes previews. Pro brings together presentation creation, translation, and PowerPoint editing under one NotePreso subscription.</p>
       <div id="billing-notice" class="billing-notice hidden" aria-live="polite"></div>
     </section>
 
@@ -75,7 +75,7 @@
       <article class="price-card free-card">
         <div class="price-card-top"><div><span class="price-label">FREE PREVIEW</span><h2>Try NotePreso</h2></div><span class="price-pill">Every week</span></div>
         <div class="price-value"><strong>$0</strong><span>no credit card</span></div>
-        <p>Try Speaker Notes with Luna. Presentation Generator and PowerPoint Translator require Pro.</p>
+        <p>Try Speaker Notes with Luna using the weekly preview allowance.</p>
         <ul>
           <li><span>✓</span> {{ pricing.free_weekly_presentations }} free previews a week, each covering up to {{ pricing.free_preview_slides }} slides.</li>
           <li><span aria-hidden="true">✓</span><span>Weekly reset<span class="price-reset-time" data-free-reset>shown in your local time when available</span></span></li>
@@ -101,11 +101,12 @@
         <small class="price-tax-note">Tax may apply. Final total at checkout.</small><p>Create presentations and prepare speaker notes with one shared credit allowance.</p>
 
         <ul>
-          <li><span>✓</span> Access to Speaker Notes, Presentation Generator and Translator</li><li><span>✓</span> {{ pricing.pro_monthly_slide_credits }} AI Credits each billing cycle</li>
+          <li><span>✓</span> Full Speaker Notes, Presentation Generator, Journal to PPT and Translator</li><li><span>✓</span> {{ pricing.pro_monthly_slide_credits }} AI Credits each billing cycle</li>
           <li><span>✓</span> Luna: 1 credit per slide · Terra: 3 credits per slide</li>
           <li><span>✓</span> Monthly credits reset each billing cycle and do not roll over</li>
           <li><span>✓</span> Text + Vision analysis {% if pricing.pro_vision_enabled %}included{% else %}subject to server availability{% endif %}</li>
           <li><span>✓</span> Continue a free preview without uploading the PowerPoint again</li>
+          <li><span>✓</span> Q&amp;A Prep, Deck Update, and PPT Fixer</li>
           <li><span>✓</span> Chat is included and does not use AI Credits.</li>{% if pricing.pro_chat_messages > 0 %}<li><span>✓</span> {{ pricing.pro_chat_messages }} chat messages per usage period</li>{% endif %}
         </ul>
 

@@ -1,0 +1,79 @@
+"""Workflow copy shared by the four product guides."""
+
+FOOTER = (
+    ("Home", "https://notepreso.com/"),
+    ("Pricing", "https://notepreso.com/pricing"),
+    ("Help", "https://notepreso.com/support"),
+    ("Guide", "/how-to"),
+    ("Terms", "https://notepreso.com/terms"),
+    ("Privacy", "https://notepreso.com/privacy"),
+    ("Refund Policy", "https://notepreso.com/refund-policy"),
+)
+
+GUIDES = {
+    "notes": {
+        "title": "Speaker Notes guide",
+        "description": "Add speaker notes to a PowerPoint and prepare for audience questions.",
+        "workspace": "/app",
+        "sections": [
+            ("Speaker Notes", [
+                "Open Speaker Notes and choose your PowerPoint. The upload field starts empty. You select the file for each new job.",
+                "Choose the language, audience and note length. In Advanced settings, choose whether to fill empty notes, append to existing notes, or replace them.",
+                "Select Process PowerPoint to check the slide count and estimated credits. Review the estimate, then start processing.",
+                "Open the completed job to review notes, or download the editable PowerPoint. Refreshing during processing reconnects to the same job.",
+            ]),
+            ("Q&A Prep", [
+                "Switch to Q&A Prep or open it from a saved job in Recent jobs. You can also start with a PPTX without generating notes first.",
+                "Choose the audience, number of questions and answer language. Add a short focus if you want the questions to cover a particular topic.",
+                "Select Generate Q&A. Review the suggested answers and any supporting slide references before presenting.",
+            ]),
+        ],
+    },
+    "presentation": {
+        "title": "Presentation guide",
+        "description": "Create, review and revise an editable PowerPoint in Presentation.",
+        "workspace": "/app",
+        "sections": [
+            ("Create a presentation", [
+                "In Projects, start from a brief, a document, or paste your slide content. Add a project name and describe the audience and goal.",
+                "Choose how the tool should use your source. Review the advanced options and the AI Credit estimate shown for your generation.",
+                "Generate the presentation. Review the result and export the editable PowerPoint. Reopen the project to check a running job or its saved result.",
+            ]),
+            ("Journal to PPT", [
+                "Choose Journal to PPT from Workspace and upload a research PDF. Select the source handling option that fits your deck.",
+                "Review the generated slides and download the PowerPoint. Use Q&A Prep from the result to prepare for audience questions.",
+            ]),
+            ("Deck Update", [
+                "Choose Update a PowerPoint beside Start from scratch. You can also open it from a completed export.",
+                "Choose a PPTX and describe the change. Optionally attach an Excel, CSV, PDF, Word, text or Markdown source and select the output language.",
+                "Review the changes per slide and download the updated PPTX.",
+            ]),
+        ],
+    },
+    "translation": {
+        "title": "PowerPoint Translator guide",
+        "description": "Translate slide text and speaker notes using your NotePreso account.",
+        "workspace": "/",
+        "sections": [
+            ("Translate a PowerPoint", [
+                "Open Translator with your NotePreso Pro account. It uses the same subscription and AI Credit balance as Speaker Notes and Presentation.",
+                "Choose a PowerPoint, set the original language or use automatic detection, then choose the translation language.",
+                "Review the text-fit option and the credit estimate, then start translation. Refreshing reconnects to the saved job.",
+                "Download the translated PPTX. Open the report to check segments that need review and any text that may need layout adjustments.",
+            ]),
+        ],
+    },
+    "fixer": {
+        "title": "PPT Fixer guide",
+        "description": "Apply consistent typography and alignment across an existing PowerPoint.",
+        "workspace": "/",
+        "sections": [
+            ("Format your slides", [
+                "Upload a PPTX. Choose whether to format all text, title placeholders, or body text. Leave Slides blank for all slides, or enter a range such as 1, 3-5.",
+                "Choose a font, point size or alignment for the selected text. Leave individual controls blank to preserve their current values.",
+                "Add a written instruction if needed. Direct formatting controls work without an AI request. A successful AI instruction uses one AI chat message.",
+                "Select Apply formatting. Review before-and-after changes by slide and download the editable PowerPoint. Refreshing reconnects to the saved job.",
+            ]),
+        ],
+    },
+}

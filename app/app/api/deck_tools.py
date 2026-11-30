@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
+from app.api.suite_routes import FIXER, PRESENTATION, host_product
 from app.core.entitlements import PlanLimitError
 from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, PresentationDeck
@@ -48,8 +49,20 @@ def deck_slot():
         _slots.release()
 
 
-def access(request: Request):
+def tool_origin(request: Request, kind: str) -> None:
+    product = host_product(request)
+    if product:
+        if (product, kind) not in {("updater", "update"), ("fixer", "fix")}:
+            raise HTTPException(404)
+        expected = PRESENTATION if product == "updater" else FIXER
+        if request.headers.get("origin") not in (None, expected):
+            raise HTTPException(403, "Origin is not allowed.")
+        return
     _reject_cross_site_browser_request(request)
+
+
+def access(request: Request, kind: str):
+    tool_origin(request, kind)
     identity = _require_api_access(request, mutate=True)
     service = request.app.state.chat_service
     if not service or service.client is None:
@@ -140,7 +153,7 @@ def qa(
     job_id: UUID | None = Form(None),
     language: Language | None = Form(None),
 ):
-    owner, client, model = access(request)
+    owner, client, model = access(request, "qa")
     if (file is None) == (job_id is None):
         raise HTTPException(422, "Select one PowerPoint to prepare questions.")
     with deck_slot():
@@ -180,7 +193,7 @@ def fix(
     file: UploadFile = File(...),
     instruction: str = Form(..., min_length=1, max_length=2000),
 ):
-    owner, client, model = access(request)
+    owner, client, model = access(request, "fix")
     if not instruction.strip():
         raise HTTPException(422, "Describe the formatting change you want.")
     with deck_slot(), uploaded_pptx(request, file) as path:
@@ -200,7 +213,7 @@ def update(
     language: Language | None = Form(None),
     attachment: UploadFile | None = File(None),
 ):
-    owner, client, model = access(request)
+    owner, client, model = access(request, "update")
     if not instruction.strip():
         raise HTTPException(422, "Describe the update you want.")
     with deck_slot(), uploaded_pptx(request, file) as path:
@@ -304,7 +317,7 @@ def start_task(
     size: float | None = Form(None),
     alignment: Literal["left", "center", "right", "justify"] | None = Form(None),
 ):
-    _reject_cross_site_browser_request(request)
+    tool_origin(request, kind)
     identity = _require_api_access(request, mutate=True)
     owner = identity.owner_key
     path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
@@ -374,7 +387,7 @@ def start_task(
 
 
 def owned_task(request: Request, kind: Tool, task_id: UUID):
-    _reject_cross_site_browser_request(request)
+    tool_origin(request, kind)
     owner = _require_api_access(request).owner_key
     path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
     record = deck_tasks.read(path)
