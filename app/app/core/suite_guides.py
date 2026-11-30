@@ -46,6 +46,7 @@ GUIDES = {
             ("Deck Update", [
                 "Choose Update a PowerPoint beside Start from scratch. You can also open it from a completed export.",
                 "Choose a PPTX and describe the change. Optionally attach an Excel, CSV, PDF, Word, text or Markdown source and select the output language.",
+                "Return to the same draft link in this browser to reopen your selected files, instructions, and the latest update job while its result is available.",
                 "Review the changes per slide and download the updated PPTX.",
             ]),
         ],

@@ -183,9 +183,9 @@
   async function refreshSession() {
     if(sessionBusy)return;sessionBusy=true;
     try {
-      const response=await fetch(location.pathname === '/deck-update' ? '/_notepreso/updater-session' : '/api/session',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+      const updater = document.body.classList.contains('deck-presentation-page');
+      const response=await fetch(updater ? '/_notepreso/updater-session' : '/api/session',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
       if(!response.ok)throw Error('Session unavailable');const data=await response.json();
-      const updater = location.pathname === '/deck-update';
       const authenticated=updater ? !!data.authenticated : !!data.user;
       const next={authenticated,name:updater ? (data.display_name||data.username||'Your account') : (data.user?.name||'Your account'),plan:''};
       csrf=updater ? (data.csrf_token||'') : (data.csrfToken||'');

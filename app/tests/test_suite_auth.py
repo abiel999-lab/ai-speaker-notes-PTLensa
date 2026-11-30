@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,8 +28,10 @@ def test_browser_bound_handoff_and_logout_revocation(tmp_path):
         notes = suite_routes.NOTES
         for product, target in suite_routes.TARGETS.items():
             handoff = "52c0680c-5636-491e-a2f1-7e2731c920a2"
-            params = {"page": "guide"} if product == "fixer" else {"handoff": handoff}
-            expected = "/how-to" if product == "fixer" else "/deck-update#handoff=" + handoff
+            draft = suite_routes.new_update_draft()
+            assert UUID(draft).version == 8 and suite_routes.UPDATE_DRAFT.fullmatch(draft)
+            params = {"page": "guide"} if product == "fixer" else {"handoff": handoff, "draft": draft}
+            expected = "/how-to" if product == "fixer" else "/app?draft=" + draft + "#handoff=" + handoff
             start = browser.get(target + "/auth/suite/start", params=params)
             browser.cookies.set(COOKIE_NAME, token, domain="notepreso.com")
             grant = browser.get(start.headers["location"])

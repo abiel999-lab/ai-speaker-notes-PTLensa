@@ -4,29 +4,31 @@
   const path = (kind, id) => '/api/v1/deck-tools/' + kind + '/jobs/' + id;
   const key = kind => 'np.deckJob.' + kind;
   const acceptedKey = kind => key(kind) + '.accepted';
-  function get(kind) {
+  const slot = (kind, scope) => scope ? kind + '.' + scope : kind;
+  const storage = scope => scope ? localStorage : sessionStorage;
+  function get(kind, scope) {
     try {
-      const id = sessionStorage.getItem(key(kind));
+      const id = storage(scope).getItem(key(slot(kind, scope)));
       return uuid.test(id || '') ? id : null;
     } catch { return null; }
   }
-  function remember(kind, id) {
-    try { sessionStorage.setItem(key(kind), id); } catch { /* Storage can be blocked. */ }
+  function remember(kind, id, scope) {
+    try { storage(scope).setItem(key(slot(kind, scope)), id); } catch { /* Storage can be blocked. */ }
   }
-  function markAccepted(kind, id) {
-    try { sessionStorage.setItem(acceptedKey(kind), id); } catch { /* Optional storage. */ }
+  function markAccepted(kind, id, scope) {
+    try { storage(scope).setItem(acceptedKey(slot(kind, scope)), id); } catch { /* Optional storage. */ }
   }
-  function wasAccepted(kind, id) {
-    try { return sessionStorage.getItem(acceptedKey(kind)) === id; } catch { return false; }
+  function wasAccepted(kind, id, scope) {
+    try { return storage(scope).getItem(acceptedKey(slot(kind, scope))) === id; } catch { return false; }
   }
-  function forget(kind, id) {
-    try { if (get(kind) === id) sessionStorage.removeItem(key(kind)); } catch { /* Optional storage. */ }
+  function forget(kind, id, scope) {
+    try { if (get(kind, scope) === id) storage(scope).removeItem(key(slot(kind, scope))); } catch { /* Optional storage. */ }
   }
   async function readError(response, fallback) {
     const data = await response.json().catch(() => null);
     return typeof data?.detail === 'string' ? data.detail : fallback;
   }
-  async function poll(kind, id, onStatus, {missingLimit = 24} = {}) {
+  async function poll(kind, id, onStatus, {missingLimit = 24, scope} = {}) {
     let missing = 0;
     for (;;) {
       let response;
@@ -38,8 +40,8 @@
         continue;
       }
       if (response.status === 401) throw new Error('Sign in and refresh to continue checking your job.');
-      if (response.status === 404 && (wasAccepted(kind, id) || ++missing >= missingLimit)) {
-        forget(kind, id);
+      if (response.status === 404 && (wasAccepted(kind, id, scope) || ++missing >= missingLimit)) {
+        forget(kind, id, scope);
         throw new Error('This job was not received or has expired. Choose your file to start a new job.');
       }
       if (response.ok) {
@@ -49,7 +51,7 @@
           await wait(3000);
           continue;
         }
-        markAccepted(kind, id);
+        markAccepted(kind, id, scope);
         missing = 0;
         if (job.status === 'completed') return job;
         if (job.status === 'failed') throw new Error(job.error || 'The job could not finish.');
@@ -64,9 +66,9 @@
       await wait(1250);
     }
   }
-  async function start(kind, body, headers, onStatus) {
+  async function start(kind, body, headers, onStatus, scope) {
     const id = crypto.randomUUID();
-    remember(kind, id);
+    remember(kind, id, scope);
     onStatus('Sending your request…');
     let response;
     try {
@@ -75,11 +77,11 @@
       });
     } catch { /* The server can accept a submission even if its response never arrives. */ }
     if (response && !response.ok && response.status !== 409 && response.status < 500) {
-      forget(kind, id);
+      forget(kind, id, scope);
       throw new Error(await readError(response, 'The job could not start.'));
     }
-    if (response?.ok) markAccepted(kind, id);
-    return poll(kind, id, onStatus);
+    if (response?.ok) markAccepted(kind, id, scope);
+    return poll(kind, id, onStatus, {scope});
   }
   window.NotePresoDeckJobs = {get, start, poll, path};
 })();

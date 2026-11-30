@@ -20,7 +20,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
 from app.api.deck_tools import router as deck_tools_router
-from app.api.suite_routes import HANDOFF, RELOGIN_COOKIE, host_product, legacy_product_redirect, router as suite_router
+from app.api.suite_routes import (
+    HANDOFF, RELOGIN_COOKIE, UPDATE_DRAFT, host_product, legacy_product_redirect,
+    new_update_draft, router as suite_router, update_draft_path,
+)
 from app.core.suite_state import SuiteState
 from app.core.suite_guides import FOOTER, GUIDES
 from app.api.platform_routes import router as platform_router
@@ -635,6 +638,7 @@ app.include_router(translation_router)
 @app.get("/ppt-fixer", response_class=HTMLResponse)
 @app.get("/deck-update", response_class=HTMLResponse)
 @app.get("/_notepreso/fixer", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/_notepreso/deck-update", response_class=HTMLResponse, include_in_schema=False)
 def deck_tool_page(request: Request):
     fixer = request.url.path in {"/ppt-fixer", "/_notepreso/fixer"}
     product = "fixer" if fixer else "updater"
@@ -645,18 +649,34 @@ def deck_tool_page(request: Request):
         redirect = legacy_product_redirect(request, product)
         if redirect:
             return redirect
-    if settings.auth_enabled and request_identity(request) is None:
+    draft = request.query_params.get("draft", "")
+    handoff = request.query_params.get("handoff", "")
+    has_handoff = HANDOFF.fullmatch(handoff)
+    if origin_product == "updater" and request.url.path == "/deck-update":
+        location = update_draft_path(new_update_draft())
+        if has_handoff:
+            location += "&handoff=" + handoff
+        return RedirectResponse(location, status_code=303)
+    if request.url.path == "/_notepreso/deck-update" and (
+        origin_product != "updater" or not UPDATE_DRAFT.fullmatch(draft)
+    ):
+        raise HTTPException(status_code=404)
+    suite_login = "/auth/suite/start"
+    if origin_product == "updater" and UPDATE_DRAFT.fullmatch(draft):
+        suite_login += "?draft=" + draft
+        if has_handoff:
+            suite_login += "&handoff=" + handoff
+    identity = request_identity(request)
+    if settings.auth_enabled and identity is None:
         target = quote(request.url.path, safe="")
-        login = "/auth/suite/start" if origin_product else (
+        login = suite_login if origin_product else (
             "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
         )
-        handoff = request.query_params.get("handoff", "")
-        if origin_product == "updater" and HANDOFF.fullmatch(handoff):
-            login += "?handoff=" + handoff
         return RedirectResponse(login, status_code=303)
     return templates.TemplateResponse(
         request=request,
         name="deck_tool.html",
         context={"tool": "fix" if fixer else "update", "upload_mb": min(settings.max_upload_mb, 30),
-                 "workspace_product": origin_product},
+                 "workspace_product": origin_product, "draft": draft, "suite_login": suite_login,
+                 "draft_owner": identity.owner_key if identity else ""},
     )

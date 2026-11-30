@@ -39,7 +39,38 @@
     const button = [...form.elements].find(control => control.type === 'submit');
     const kind = workspace.dataset.tool;
     const jobs = window.NotePresoDeckJobs;
+    const scope = workspace.dataset.draftOwner && workspace.dataset.draft
+      ? workspace.dataset.draftOwner + ':' + workspace.dataset.draft : undefined;
+    const draftStatus = workspace.querySelector('[data-deck-draft-status]');
+    const referenceLabel = workspace.querySelector('[data-deck-restored-reference]');
+    const removeReference = workspace.querySelector('[data-deck-remove-reference]');
+    let draftStore;
+    let loadingDraft = Boolean(scope);
+    let pendingHandoff;
+    let reference = null;
     let selected = null;
+
+    function draftMessage(message) {
+      draftStatus.textContent = message;
+      draftStatus.hidden = !message;
+    }
+
+    function saveDraft(key, value) {
+      if (!draftStore) return;
+      void draftStore.saveDocumentDraft('deck-update:' + scope + ':' + key, value)
+        .catch(() => draftMessage('Browser storage could not save this draft.'));
+    }
+
+    function saveFields() {
+      saveDraft('fields', {instruction:form.elements.instruction.value, language:form.elements.language.value});
+    }
+
+    function setReference(next, restored = false) {
+      reference = next || null;
+      referenceLabel.hidden = !restored || !reference;
+      referenceLabel.textContent = reference ? 'Selected reference: ' + reference.name : '';
+      removeReference.hidden = !reference;
+    }
 
     function show(message, state) {
       status.textContent = message;
@@ -55,7 +86,7 @@
       empty.hidden = false;
     }
 
-    function setFile(next) {
+    function setFile(next, persist = true) {
       clearResult();
       selected = next || null;
       if (selected && (!/\.pptx$/i.test(selected.name) || !selected.size || selected.size > Number(file.dataset.maxMb) * 1024 ** 2)) {
@@ -68,11 +99,13 @@
       drop.toggleAttribute('data-selected', Boolean(selected));
       source.textContent = selected?.name || 'Choose or drop a PowerPoint';
       browse.textContent = selected ? 'Replace' : 'Browse';
+      if (persist) saveDraft('powerpoint', selected);
     }
 
     file.addEventListener('change', () => setFile(file.files[0]));
     document.addEventListener('notepreso:deck', event => {
-      if (!button.disabled && !selected) setFile(event.detail);
+      if (loadingDraft) pendingHandoff = event.detail;
+      else if (!button.disabled && !selected) setFile(event.detail);
     });
     drop.addEventListener('dragover', event => {
       event.preventDefault();
@@ -91,6 +124,7 @@
       example.addEventListener('click', () => {
         form.elements.instruction.value = example.dataset.instruction;
         form.elements.instruction.focus();
+        if (scope) saveFields();
       });
     });
     window.addEventListener('pagehide', event => {
@@ -170,6 +204,7 @@
       }
       const body = new FormData(form);
       body.set('file', selected);
+      if (scope && reference) body.set('attachment', reference);
       for (const field of ['language', 'font', 'size', 'alignment']) {
         if (!body.get(field)) body.delete(field);
       }
@@ -195,13 +230,53 @@
         }
         const headers = {'X-Requested-With':'fetch'};
         if (account.csrf_token) headers['X-CSRF-Token'] = account.csrf_token;
-        return jobs.start(kind, body, headers, onStatus);
+        return jobs.start(kind, body, headers, onStatus, scope);
       });
     });
-    const job = jobs.get(kind);
-    if (job) {
-      show('Checking your saved job…', 'working');
-      void work(onStatus => jobs.poll(kind, job, onStatus));
+    function resumeJob() {
+      const job = jobs.get(kind, scope);
+      if (job) {
+        show('Checking your saved job…', 'working');
+        void work(onStatus => jobs.poll(kind, job, onStatus, {scope}));
+      }
+    }
+
+    if (scope) {
+      form.elements.instruction.addEventListener('input', saveFields);
+      form.elements.language.addEventListener('change', saveFields);
+      form.elements.attachment.addEventListener('change', () => {
+        setReference(form.elements.attachment.files[0]);
+        saveDraft('reference', reference?.size <= 10 * 1024 ** 2 ? reference : null);
+      });
+      removeReference.addEventListener('click', () => {
+        form.elements.attachment.value = '';
+        setReference(null);
+        saveDraft('reference', null);
+      });
+      const controls = [...form.elements].filter(control => !control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      void (async () => {
+        try {
+          draftStore = await import('/assets/document-drafts-v1.js?v=1');
+          const read = key => draftStore.loadDocumentDraft('deck-update:' + scope + ':' + key);
+          const [fields, powerpoint, attachment] = await Promise.all(['fields', 'powerpoint', 'reference'].map(read));
+          if (fields) {
+            form.elements.instruction.value = fields.instruction;
+            form.elements.language.value = fields.language;
+          }
+          if (powerpoint) setFile(powerpoint, false);
+          if (attachment) setReference(attachment, true);
+        } catch {
+          draftMessage('Browser storage could not open this draft. You can continue working on this page.');
+        } finally {
+          loadingDraft = false;
+          controls.forEach(control => { control.disabled = false; });
+          if (pendingHandoff && !selected) setFile(pendingHandoff);
+          resumeJob();
+        }
+      })();
+    } else {
+      resumeJob();
     }
   };
 

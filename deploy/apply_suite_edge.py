@@ -56,6 +56,15 @@ def account_route(location, host, target, method):
 def updater():
     host = "presentation.notepreso.com"
     return app_assets("/assets") + f"""
+    # Native Presentation draft IDs are v4. Route Deck Update v8 IDs only.
+    set $np_update_route "$uri:$arg_draft";
+    if ($np_update_route ~ "^/app:[0-9a-f]{{8}}-[0-9a-f]{{4}}-8[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}}$") {{
+        rewrite ^ /_notepreso/deck-update last;
+    }}
+    location = /_notepreso/deck-update {{
+        internal;
+        {notes_proxy(host, '/_notepreso/deck-update')}
+    }}
     location = /deck-update {{
         {notes_proxy(host)}
     }}

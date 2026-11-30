@@ -1,5 +1,5 @@
 {% set is_update = tool == "update" %}
-<div class="deck-workspace" data-deck-workspace data-tool="{{ tool }}">
+<div class="deck-workspace" data-deck-workspace data-tool="{{ tool }}"{% if workspace_product == 'updater' and draft %} data-draft="{{ draft }}" data-draft-owner="{{ draft_owner }}"{% endif %}>
   <div class="deck-workspace-heading">
     {% if workspace_product == 'updater' %}
       <h1 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h1>
@@ -62,6 +62,7 @@
           <label class="deck-field">
             <span>Reference file <small>Optional</small></span>
             <input name="attachment" type="file" accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
+            {% if draft %}<small data-deck-restored-reference hidden></small>{% endif %}
             <small>Excel, CSV, PDF, Word, TXT or Markdown · 10 MB</small>
           </label>
           <label class="deck-field">
@@ -69,6 +70,7 @@
             <select name="language"><option value="">Follow deck language</option>{% include "speaker_note_languages.html" %}</select>
           </label>
         </div>
+        {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Remove reference</button>{% endif %}
         {% endif %}
         <div class="deck-form-actions">
           <p>{% if is_update %}Uses one AI chat message on success.{% else %}Using a written instruction uses one AI chat message on success.{% endif %} Your original stays in place.</p>
@@ -77,7 +79,8 @@
           {% endif %}
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
-        <a class="deck-secondary" id="deck-editor-signin" href="{{ '/auth/suite/start' if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
+        {% if draft %}<p data-deck-draft-status class="help" role="status" hidden></p>{% endif %}
+        <a class="deck-secondary" id="deck-editor-signin" href="{{ suite_login if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
       </form>
     </section>
 

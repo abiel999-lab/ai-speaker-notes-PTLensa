@@ -17,7 +17,8 @@
       const next = session.next;
       const workspace = ['/','/how-to','/deck-update'].includes(next);
       const handoff = /^\/deck-update#handoff=[0-9a-f-]{36}$/.test(next);
-      if (!response.ok || (!workspace && !handoff)) throw Error();
+      const draft = /^\/app\?draft=[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:#handoff=[0-9a-f-]{36})?$/.test(next);
+      if (!response.ok || (!workspace && !handoff && !draft)) throw Error();
       location.replace(next);
     } catch { status.textContent = 'Your shared session could not be confirmed. Return to the workspace and try again.'; }
   })();
