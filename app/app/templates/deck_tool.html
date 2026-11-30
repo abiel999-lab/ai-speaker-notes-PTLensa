@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#172b4d">
-  <title>PPT Fixer | NotePreso</title>
+  <title>{% if tool == "update" %}Deck Update{% else %}PPT Fixer{% endif %} | NotePreso</title>
   <link rel="icon" type="image/png" href="/static/notepreso-favicon-original.png">
   <link rel="stylesheet" href="/static/app.css?v=workspace-blue-1">
   <link rel="stylesheet" href="/static/site-chrome.css?v=audit-closeout-1">
-  <link rel="stylesheet" href="/static/deck-tools.css?v=workspace-1">
+  <link rel="stylesheet" href="/static/deck-tools.css?v=jobs-1">
 </head>
 <body class="deck-workspace-page">
 <header class="topbar">
@@ -21,7 +21,9 @@
   {% include "deck_editor.html" %}
 </main>
 <footer class="footer"><div class="footer-inner"><span>NotePreso · by Actia Carbon</span><span><a href="/how-to">Guide</a> · <a href="/support">Support</a> · <a href="/privacy">Privacy</a></span></div></footer>
-<script src="/static/deck-editor.js?v=workspace-1" defer></script>
+<script src="/static/deck-handoff.js?v=1" defer></script>
+<script src="/static/deck-jobs.js?v=1" defer></script>
+<script src="/static/deck-editor.js?v=jobs-1" defer></script>
 <script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
 </body>
 </html>

@@ -55,22 +55,26 @@ def slide_context(
     return context
 
 
-def prepare_questions(client, model: str, context: list[dict], language: Language | None) -> Questions:
+def prepare_questions(
+    client, model: str, context: list[dict], language: Language | None, *,
+    audience: str = "general", count: int = 6, focus: str = "",
+) -> Questions:
     result = generate_json(
         client,
         model=model,
         instructions=(
-            "Prepare up to six distinct questions a real audience would ask about this deck. "
+            "Prepare the requested number of distinct questions for the specified audience, when supported by the deck. "
             "Give a concise suggested answer for each. Base answers solely on the provided slides. "
             "If an important detail is missing, state the gap so the presenter can prepare. "
             "Cite only slide numbers whose content supports the answer, or use an empty array. "
             "Write both the question and answer in the requested output language. "
-            "If output_language is null, use the predominant language of the slide text."
+            "If output_language is null, use the predominant language of the slide text. Use the optional focus only to prioritize relevant topics."
         ),
-        data={"output_language": language, "slides": context},
+        data={"output_language": language, "slides": context, "audience": audience, "question_count": count, "focus": focus},
         schema=Questions,
         max_output_tokens=2700,
     )
+    result.items = result.items[:count]
     known = {slide["slide"] for slide in context}
     for item in result.items:
         item.slides = sorted(known.intersection(item.slides))

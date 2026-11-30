@@ -16,6 +16,10 @@
   const sourceName = document.querySelector('#qa-source-name');
   const changeSource = document.querySelector('#qa-change-source');
   const language = document.querySelector('#qa-language');
+  const audience = document.querySelector('#qa-audience');
+  const count = document.querySelector('#qa-count');
+  const focus = document.querySelector('#qa-focus');
+  const jobs = window.NotePresoDeckJobs;
   const generate = document.querySelector('#qa-generate');
   const status = document.querySelector('#qa-status');
   const results = document.querySelector('#qa-results');
@@ -54,6 +58,10 @@
     notesLimit.hidden = !panel.hidden;
     qaLimit.hidden = panel.hidden;
     syncSource();
+    const url = new URL(location.href);
+    if (!panel.hidden) url.searchParams.set('tool', 'qa');
+    else if (url.searchParams.get('tool') === 'qa') url.searchParams.delete('tool');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
   }
 
   function reset() {
@@ -89,7 +97,7 @@
     activate(panel.id);
     if (document.hasFocus()) generate.focus();
   });
-  language.addEventListener('change', reset);
+  for (const option of [audience, count, language, focus]) option.addEventListener('change', reset);
   changeSource.addEventListener('click', () => {
     sourceJob = null;
     transferredFile = null;
@@ -128,30 +136,30 @@
     if (sourceJob) body.set('job_id', sourceJob.id);
     else body.set('file', selected);
     if (language.value) body.set('language', language.value);
+    body.set('audience', audience.value);
+    body.set('count', count.value);
+    if (focus.value.trim()) body.set('focus', focus.value.trim());
+    await run(async onStatus => {
+      onStatus('Checking your session…');
+      const account = await authState();
+      if (account.auth_enabled && !account.authenticated) {
+        throw new Error('Your session expired. Sign in again and retry.');
+      }
+      return jobs.start('qa', body, apiHeaders({'X-Requested-With':'fetch'}), onStatus);
+    });
+  });
+
+  async function run(operation) {
     pending = true;
-    const controls = [file, language, generate, changeSource].filter(control => !control.disabled);
+    const controls = [file, language, audience, count, focus, generate, changeSource].filter(control => !control.disabled);
     controls.forEach(control => { control.disabled = true; });
     panel.setAttribute('aria-busy', 'true');
     reset();
-    show('Preparing practice questions…', 'working');
+    show('Checking your job…', 'working');
     try {
-      const account = await authState();
-      if (account.auth_enabled && !account.authenticated) {
-        show('Your session expired. Sign in again and retry.', 'error');
-        return;
-      }
-      const response = await fetch('/api/v1/deck-tools/qa', {
-        method: 'POST',
-        headers: apiHeaders({'X-Requested-With': 'fetch'}),
-        body,
-        signal: AbortSignal.timeout(75000),
-      });
-      const answer = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(answer?.items)) {
-        throw new Error(typeof answer?.detail === 'string' ? answer.detail : 'Q&A could not be prepared. Try again.');
-      }
+      const job = await operation(message => show(message, 'working'));
       const fragment = document.createDocumentFragment();
-      for (const item of answer.items) {
+      for (const item of job.questions) {
         const row = document.createElement('li');
         const question = document.createElement('strong');
         const responseText = document.createElement('p');
@@ -159,27 +167,26 @@
         responseText.textContent = item.answer;
         row.append(question, responseText);
         if (item.slides.length) {
-          const source = document.createElement('small');
-          source.className = 'qa-citation';
-          source.textContent = (item.slides.length === 1 ? 'Slide ' : 'Slides ') + item.slides.join(', ');
-          row.append(source);
+          const citation = document.createElement('small');
+          citation.className = 'qa-citation';
+          citation.textContent = (item.slides.length === 1 ? 'Slide ' : 'Slides ') + item.slides.join(', ');
+          row.append(citation);
         }
         fragment.append(row);
       }
       results.replaceChildren(fragment);
       review.hidden = false;
-      show(answer.items.length + (answer.items.length === 1 ? ' practice question ready.' : ' practice questions ready.'), 'success');
+      show(job.questions.length + (job.questions.length === 1 ? ' practice question ready.' : ' practice questions ready.'), 'success');
       if (!panel.hidden) heading.focus();
       window.loadAccountPlan?.();
     } catch (error) {
-      show(error.name === 'TimeoutError' ? 'Q&A took too long. Try again.' :
-        error instanceof TypeError ? 'The connection was interrupted. Try again.' : error.message, 'error');
+      show(error.message, 'error');
     } finally {
       pending = false;
       controls.forEach(control => { control.disabled = false; });
       panel.removeAttribute('aria-busy');
     }
-  });
+  }
 
   form.addEventListener('submit', event => {
     if (panel.hidden && !pending) return;
@@ -188,4 +195,6 @@
     if (!panel.hidden && !generate.disabled) generate.click();
   }, true);
   activate(new URLSearchParams(location.search).get('tool') === 'qa' ? panel.id : notes.id);
+  const existing = jobs.get('qa');
+  if (!panel.hidden && existing) void run(onStatus => jobs.poll('qa', existing, onStatus));
 })();

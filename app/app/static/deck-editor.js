@@ -1,5 +1,5 @@
 (() => {
-  const setup = (workspace, {api, session, signin} = {}) => {
+  const setup = workspace => {
     const form = workspace.querySelector('#deck-editor');
     const file = form.elements.file;
     const status = workspace.querySelector('#deck-editor-status');
@@ -13,9 +13,9 @@
     const download = workspace.querySelector('#deck-download');
     const login = workspace.querySelector('#deck-editor-signin');
     const button = form.querySelector('button[type=submit]');
-    if (signin) login.href = signin;
+    const kind = workspace.dataset.tool;
+    const jobs = window.NotePresoDeckJobs;
     let selected = null;
-    let downloadUrl = null;
 
     function show(message, state) {
       status.textContent = message;
@@ -24,8 +24,6 @@
     }
 
     function clearResult() {
-      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-      downloadUrl = null;
       download.removeAttribute('href');
       download.hidden = true;
       changes.replaceChildren();
@@ -49,6 +47,9 @@
     }
 
     file.addEventListener('change', () => setFile(file.files[0]));
+    document.addEventListener('notepreso:deck', event => {
+      if (!button.disabled && !selected) setFile(event.detail);
+    });
     drop.addEventListener('dragover', event => {
       event.preventDefault();
       if (!button.disabled) drop.setAttribute('data-drag', '');
@@ -109,6 +110,32 @@
         bySlide.size + (bySlide.size === 1 ? ' slide.' : ' slides.');
     }
 
+    function ready(job) {
+      showComparison(job.comparison);
+      download.href = jobs.path(kind, job.id) + '/download';
+      empty.hidden = true;
+      download.hidden = false;
+      result.hidden = false;
+      show((job.filename || 'Your PowerPoint') + ' is ready to review.', 'success');
+      workspace.querySelector('#comparison-title').focus();
+    }
+
+    async function work(run) {
+      clearResult();
+      login.hidden = true;
+      const controls = [...form.elements].filter(control => !control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      form.setAttribute('aria-busy', 'true');
+      try {
+        ready(await run(message => show(message, 'working')));
+      } catch (error) {
+        show(error.message, 'error');
+      } finally {
+        controls.forEach(control => { control.disabled = false; });
+        form.removeAttribute('aria-busy');
+      }
+    }
+
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (button.disabled) return;
@@ -119,67 +146,41 @@
       }
       const body = new FormData(form);
       body.set('file', selected);
-      if (!body.get('language')) body.delete('language');
+      for (const field of ['language', 'font', 'size', 'alignment']) {
+        if (!body.get(field)) body.delete(field);
+      }
+      if (kind === 'fix' && !body.get('instruction')?.trim() &&
+          !['font', 'size', 'alignment'].some(field => body.has(field))) {
+        show('Choose a font, size, or alignment, or write an instruction.', 'error');
+        return;
+      }
       const attachment = body.get('attachment');
       if (!attachment?.size) body.delete('attachment');
       if (attachment?.size > 10 * 1024 ** 2) {
         show('Choose a reference file up to 10 MB.', 'error');
         return;
       }
-      clearResult();
-      login.hidden = true;
-      const fields = [...form.elements].filter(field => !field.disabled);
-      fields.forEach(field => { field.disabled = true; });
-      form.setAttribute('aria-busy', 'true');
-      show('Applying your instruction…', 'working');
-      try {
-        const auth = await fetch(session || '/api/v1/auth/me', {
-          cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(15000),
-        });
-        if (!auth.ok) throw new Error('Your session could not be checked. Try again.');
-        const account = await auth.json();
+      await work(async onStatus => {
+        onStatus('Checking your session…');
+        const response = await fetch('/api/v1/auth/me', {cache:'no-store', signal:AbortSignal.timeout(15000)});
+        if (!response.ok) throw new Error('Your session could not be checked. Try again.');
+        const account = await response.json();
         if (account.auth_enabled && !account.authenticated) {
           login.hidden = false;
-          show('Sign in, return to this workspace, then try again. Your file is still selected.', 'error');
-          return;
+          throw new Error('Sign in, return to this workspace, then try again. Your file is still selected.');
         }
-        const headers = {'X-Requested-With': 'fetch'};
+        const headers = {'X-Requested-With':'fetch'};
         if (account.csrf_token) headers['X-CSRF-Token'] = account.csrf_token;
-        const response = await fetch(api || '/api/v1/deck-tools/fix', {
-          method: 'POST', body, headers, credentials: 'include', signal: AbortSignal.timeout(90000),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => null);
-          if (response.status === 401) login.hidden = false;
-          throw new Error(typeof data?.detail === 'string' ? data.detail : 'The deck could not be updated. Try again.');
-        }
-        const parts = await response.formData();
-        const report = JSON.parse(parts.get('comparison'));
-        const deck = parts.get('powerpoint');
-        if (!(deck instanceof Blob) || !deck.size || !Array.isArray(report?.items)) {
-          throw new Error('The server did not send a PowerPoint result.');
-        }
-        showComparison(report);
-        downloadUrl = URL.createObjectURL(deck);
-        download.href = downloadUrl;
-        download.download = selected.name.replace(/\.pptx$/i, '') + (api ? '-updated.pptx' : '-formatted.pptx');
-        empty.hidden = true;
-        download.hidden = false;
-        result.hidden = false;
-        show('Your PowerPoint is ready to review.', 'success');
-        if (!workspace.closest('[hidden]')) workspace.querySelector('#comparison-title').focus();
-      } catch (error) {
-        show(error.name === 'TimeoutError' ? 'The request timed out. Try again.' :
-          error instanceof TypeError ? 'The connection was interrupted. Try again.' : error.message, 'error');
-      } finally {
-        fields.forEach(field => { field.disabled = false; });
-        form.removeAttribute('aria-busy');
-      }
+        return jobs.start(kind, body, headers, onStatus);
+      });
     });
-    return {setFile, show};
+    const job = jobs.get(kind);
+    if (job) {
+      show('Checking your saved job…', 'working');
+      void work(onStatus => jobs.poll(kind, job, onStatus));
+    }
   };
 
-  window.NotePresoDeckEditor = {setup};
-  const standalone = document.querySelector('.deck-workspace-page [data-deck-workspace]');
-  if (standalone) setup(standalone);
+  const workspace = document.querySelector('.deck-workspace-page [data-deck-workspace]');
+  if (workspace) setup(workspace);
 })();

@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import logging
+import re
+import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from json import dumps
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 from threading import BoundedSemaphore
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import ValidationError
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.core.entitlements import PlanLimitError
@@ -17,38 +23,17 @@ from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, PresentationDeck
 from app.services.chat import JobChatService
 from app.services.deck_ai import DeckAIError
+from app.services import deck_tasks
 from app.services.deck_update import update_deck
 from app.services.document_extract import DocumentError, MAX_BYTES
 from app.services.ppt_editor import PPTX_TYPE, EditError, EditedDeck
-from app.services.ppt_fixer import fix_deck
+from app.services.ppt_fixer import FormatEdit, fix_deck
 from app.services.qa_prep import Questions, prepare_questions, slide_context
 from app.services.update_attachment import attachment_text
 
 router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
-PRESENTATION_ORIGIN = "https://presentation.notepreso.com"
-PRESENTATION_EDITOR_PATH = "/deck-update/workspace"
-PRESENTATION_UPDATE_PATH = "/api/v1/deck-tools/update"
 
-
-async def presentation_deck_cors(request: Request, call_next):
-    """Expose exactly the inline update form and API to the Presentation workspace."""
-    if request.url.path not in {PRESENTATION_EDITOR_PATH, PRESENTATION_UPDATE_PATH}:
-        return await call_next(request)
-
-    trusted = request.headers.get("origin") == PRESENTATION_ORIGIN
-    if trusted and request.method == "OPTIONS":
-        response = Response(status_code=204)
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Requested-With, X-CSRF-Token"
-        response.headers["Access-Control-Max-Age"] = "600"
-    else:
-        response = await call_next(request)
-    response.headers.add_vary_header("Origin")
-    if trusted:
-        response.headers["Access-Control-Allow-Origin"] = PRESENTATION_ORIGIN
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-    return response
 # One deck-tool operation per app process to bound peak memory and temporary files.
 _slots = BoundedSemaphore(1)
 
@@ -63,9 +48,8 @@ def deck_slot():
         _slots.release()
 
 
-def access(request: Request, *, presentation_update: bool = False):
-    if not (presentation_update and request.headers.get("origin") == PRESENTATION_ORIGIN):
-        _reject_cross_site_browser_request(request)
+def access(request: Request):
+    _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
     service = request.app.state.chat_service
     if not service or service.client is None:
@@ -127,6 +111,28 @@ def parse_deck(request: Request, path: Path) -> tuple[PresentationDeck, dict[int
         raise HTTPException(422, "This PowerPoint could not be read. Save it as a new PPTX and try again.") from None
 
 
+def qa_context(request: Request, path: Path | None = None, job_id: UUID | None = None):
+    if job_id is not None:
+        job = _owned_job(request, str(job_id))
+        path = Path(job.input_path)
+        if not path.is_file():
+            raise HTTPException(404, "This PowerPoint has expired. Choose it again.")
+        metadata = path.parent / "presentation.json"
+        try:
+            deck = PresentationDeck.model_validate_json(metadata.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            deck, notes = parse_deck(request, path)
+        else:
+            notes = {}
+        notes.update(JobChatService._checkpoint_notes(path.parent))
+    else:
+        deck, notes = parse_deck(request, path)
+    context = slide_context(deck, notes)
+    if not context:
+        raise HTTPException(422, "The deck needs selectable slide text or speaker notes.")
+    return context
+
+
 @router.post("/qa", response_model=Questions)
 def qa(
     request: Request,
@@ -139,27 +145,13 @@ def qa(
         raise HTTPException(422, "Select one PowerPoint to prepare questions.")
     with deck_slot():
         if job_id is not None:
-            job = _owned_job(request, str(job_id))
-            path = Path(job.input_path)
-            if not path.is_file():
-                raise HTTPException(404, "This PowerPoint has expired. Upload the original to continue.")
-            metadata = path.parent / "presentation.json"
-            try:
-                deck = PresentationDeck.model_validate_json(metadata.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                deck, notes = parse_deck(request, path)
-            else:
-                notes = {}
-            notes.update(JobChatService._checkpoint_notes(path.parent))
-            context = slide_context(deck, notes)
+            context = qa_context(request, job_id=job_id)
         else:
             with uploaded_pptx(request, file) as path:
-                deck, notes = parse_deck(request, path)
-                context = slide_context(deck, notes)
-        if not context:
-            raise HTTPException(422, "The deck needs selectable slide text or speaker notes.")
+                context = qa_context(request, path)
         with ai_usage(request, owner):
             return prepare_questions(client, model, context, language)
+
 
 def edited_response(result: EditedDeck) -> StreamingResponse:
 
@@ -208,7 +200,7 @@ def update(
     language: Language | None = Form(None),
     attachment: UploadFile | None = File(None),
 ):
-    owner, client, model = access(request, presentation_update=True)
+    owner, client, model = access(request)
     if not instruction.strip():
         raise HTTPException(422, "Describe the update you want.")
     with deck_slot(), uploaded_pptx(request, file) as path:
@@ -220,3 +212,188 @@ def update(
         except (DocumentError, EditError) as exc:
             raise HTTPException(422, str(exc)) from None
     return edited_response(result)
+
+Tool = Literal["qa", "fix", "update"]
+_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deck-tools")
+
+
+def requested_slides(value: str) -> list[int]:
+    if not value.strip():
+        return []
+    slides = set()
+    for part in value.split(","):
+        match = re.fullmatch(r"\s*(\d{1,3})(?:\s*-\s*(\d{1,3}))?\s*", part)
+        if not match:
+            raise HTTPException(422, "Use slide numbers like 1, 3–5 (type a hyphen for ranges).")
+        first = int(match[1])
+        last = int(match[2] or first)
+        if not 1 <= first <= last <= 250:
+            raise HTTPException(422, "Enter slide numbers between 1 and 250.")
+        slides.update(range(first, last + 1))
+    return sorted(slides)
+
+
+def finish_task(request: Request, owner: str, path: Path, record: dict, options: dict) -> None:
+    try:
+        service = request.app.state.chat_service
+        needs_ai = record["kind"] != "fix" or bool(options["instruction"])
+        if needs_ai and (not service or service.client is None):
+            raise HTTPException(503, "Deck AI is temporarily unavailable.")
+        source_id = options["job_id"]
+        path_to_deck = path / "input.pptx"
+        kind = record["kind"]
+        if kind == "qa":
+            context = qa_context(request, path_to_deck, source_id)
+            with ai_usage(request, owner):
+                result = prepare_questions(
+                    service.client, service.settings.openai_chat_model, context, options["language"],
+                    audience=options["audience"], count=options["count"], focus=options["focus"],
+                )
+            record["questions"] = result.model_dump()["items"]
+        else:
+            if kind == "fix":
+                if needs_ai:
+                    with ai_usage(request, owner):
+                        edited = fix_deck(
+                            path_to_deck, client=service.client, model=service.settings.openai_chat_model,
+                            instruction=options["instruction"], formatting=options["formatting"],
+                        )
+                else:
+                    edited = fix_deck(
+                        path_to_deck, client=None, model="", instruction="", formatting=options["formatting"],
+                    )
+            else:
+                attachment = path / "attachment"
+                text = attachment_text(options["attachment_name"], attachment.read_bytes()) if attachment.exists() else None
+                with ai_usage(request, owner):
+                    edited = update_deck(
+                        path_to_deck, client=service.client, model=service.settings.openai_chat_model,
+                        instruction=options["instruction"], language=options["language"], attachment=text,
+                    )
+            with edited.file, (path / "result.pptx").open("wb") as output:
+                shutil.copyfileobj(edited.file, output, length=256 * 1024)
+            record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
+        record["status"] = "completed"
+    except (HTTPException, EditError, DocumentError) as exc:
+        record.update(status="failed", error=exc.detail if isinstance(exc, HTTPException) else str(exc))
+    except Exception as exc:
+        logger.error("deck_task_failed id=%s kind=%s type=%s", record["id"], record["kind"], type(exc).__name__)
+        record.update(status="failed", error="This job could not finish. Try submitting it again.")
+    finally:
+        try:
+            (path / "input.pptx").unlink(missing_ok=True)
+            (path / "attachment").unlink(missing_ok=True)
+            if record["status"] != "completed":
+                (path / "result.pptx").unlink(missing_ok=True)
+            record["updated"] = time.time()
+            deck_tasks.save(path, record)
+        finally:
+            _slots.release()
+
+
+@router.post("/{kind}/jobs/{task_id}", status_code=202)
+def start_task(
+    request: Request, kind: Tool, task_id: UUID,
+    file: UploadFile | None = File(None), job_id: UUID | None = Form(None),
+    instruction: str = Form("", max_length=2000), language: Language | None = Form(None),
+    attachment: UploadFile | None = File(None),
+    audience: Literal["general", "technical", "executive", "classroom"] = Form("general"),
+    count: int = Form(5, ge=3, le=8), focus: str = Form("", max_length=240),
+    scope: Literal["all", "titles", "body"] = Form("all"),
+    slides: str = Form("", max_length=120), font: str | None = Form(None),
+    size: float | None = Form(None),
+    alignment: Literal["left", "center", "right", "justify"] | None = Form(None),
+):
+    _reject_cross_site_browser_request(request)
+    identity = _require_api_access(request, mutate=True)
+    owner = identity.owner_key
+    path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
+    existing = deck_tasks.read(path)
+    if existing:
+        if existing["kind"] != kind:
+            raise HTTPException(409, "This job identifier is already in use.")
+        return existing
+    if (file is None) == (job_id is None) or (kind != "qa" and job_id is not None):
+        raise HTTPException(422, "Choose one PowerPoint to continue.")
+    if attachment and kind != "update":
+        raise HTTPException(422, "Attachments are supported in Deck Update.")
+    instruction = instruction.strip()
+    formatting = None
+    if kind == "fix":
+        selected_slides = requested_slides(slides)
+        if font or size is not None or alignment:
+            try:
+                formatting = FormatEdit(scope=scope, slides=selected_slides, font=font, size=size, alignment=alignment)
+            except ValidationError:
+                raise HTTPException(422, "Choose a valid font, size, and alignment.") from None
+        elif scope != "all" or selected_slides:
+            raise HTTPException(422, "Choose a font, size, or alignment to apply to that selection.")
+        if not instruction and not formatting:
+            raise HTTPException(422, "Choose a formatting change or enter an instruction.")
+    if kind == "update" and not instruction:
+        raise HTTPException(422, "Describe the update you want.")
+    if job_id is not None:
+        _owned_job(request, str(job_id))
+    if not _slots.acquire(blocking=False):
+        raise HTTPException(429, "Another deck job is processing. Try again shortly.")
+    created = False
+    try:
+        if not deck_tasks.available(path):
+            raise HTTPException(503, "Deck tools are temporarily at capacity. Try again later.")
+        try:
+            path.mkdir(parents=True, mode=0o700)
+            created = True
+        except FileExistsError:
+            raise HTTPException(409, "This submission already exists. Check its status.") from None
+        if file is not None:
+            with uploaded_pptx(request, file) as staged:
+                shutil.move(staged, path / "input.pptx")
+        if attachment is not None:
+            data = attachment.file.read(MAX_BYTES + 1)
+            if not data or len(data) > MAX_BYTES:
+                raise HTTPException(413, "Choose a non-empty attachment up to 10 MB.")
+            (path / "attachment").write_bytes(data)
+        record = {
+            "id": str(task_id), "kind": kind, "status": "processing",
+            "filename": Path(file.filename or "presentation.pptx").name if file else "Saved presentation",
+            "updated": time.time(),
+        }
+        deck_tasks.save(path, record)
+        options = dict(
+            job_id=job_id, instruction=instruction, language=language, formatting=formatting,
+            attachment_name=(attachment.filename or "") if attachment else "",
+            audience=audience, count=count, focus=focus.strip(),
+        )
+        _worker.submit(finish_task, request, owner, path, record.copy(), options)
+    except BaseException:
+        if created:
+            shutil.rmtree(path, ignore_errors=True)
+        _slots.release()
+        raise
+    return record
+
+
+def owned_task(request: Request, kind: Tool, task_id: UUID):
+    _reject_cross_site_browser_request(request)
+    owner = _require_api_access(request).owner_key
+    path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
+    record = deck_tasks.read(path)
+    if not record or record["kind"] != kind:
+        raise HTTPException(404, "This job was not found or has expired.")
+    return path, record
+
+
+@router.get("/{kind}/jobs/{task_id}")
+def task_status(request: Request, kind: Tool, task_id: UUID):
+    return owned_task(request, kind, task_id)[1]
+
+
+@router.get("/{kind}/jobs/{task_id}/download")
+def task_download(request: Request, kind: Tool, task_id: UUID):
+    path, record = owned_task(request, kind, task_id)
+    output = path / "result.pptx"
+    if record["status"] != "completed" or not output.is_file():
+        raise HTTPException(404, "The result is not available.")
+    filename = Path(record["filename"]).stem
+    suffix = "formatted" if kind == "fix" else "updated"
+    return FileResponse(output, media_type=PPTX_TYPE, filename=f"{filename}-{suffix}.pptx")

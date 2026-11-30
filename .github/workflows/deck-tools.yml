@@ -32,8 +32,7 @@ jobs:
           node --check app/app/static/preflight.js
           node --check app/app/static/qa-prep.js
           node --check app/app/static/deck-editor.js
-          cmp app/app/static/deck-editor.js presentation/runtime-app/dist/assets/deck-editor.js
-          cmp app/app/static/deck-tools.css presentation/runtime-app/dist/assets/deck-tools.css
+          node --check app/app/static/deck-jobs.js
           node --check app/app/static/deck-handoff.js
           node --check deploy/current/suite-notes.js
           node --check deploy/current/suite-presentation.js

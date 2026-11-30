@@ -28,7 +28,9 @@ class FormatPlan(BaseModel):
     edits: list[FormatEdit] = Field(max_length=12)
 
 
-def fix_deck(path, *, client, model: str, instruction: str):
+def fix_deck(path, *, client, model: str, instruction: str, formatting: FormatEdit | None = None):
+    if not instruction and formatting:
+        return format_deck(path, FormatPlan(edits=[formatting]))
     plan = generate_json(
         client, model=model, schema=FormatPlan,
         instructions=(
@@ -40,6 +42,8 @@ def fix_deck(path, *, client, model: str, instruction: str):
         ),
         data={"instruction": instruction}, max_output_tokens=1800,
     )
+    if formatting:
+        plan.edits.append(formatting)
     if not plan.edits:
         raise EditError("Try asking for a font, text size, or alignment for titles, body text, or all text.")
     return format_deck(path, plan)

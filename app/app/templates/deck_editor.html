@@ -1,9 +1,9 @@
 {% set is_update = tool == "update" %}
-<div class="deck-workspace" data-deck-workspace>
+<div class="deck-workspace" data-deck-workspace data-tool="{{ tool }}">
   <div class="deck-workspace-heading">
     {% if is_update %}
       <h2 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h2>
-      <button class="deck-secondary deck-close" type="button" data-deck-close>Back to presentation</button>
+      <a class="deck-secondary deck-close" href="https://presentation.notepreso.com/app">Back to Presentation</a>
     {% else %}
       <h1 id="deck-workspace-title" tabindex="-1">PPT Fixer</h1>
     {% endif %}
@@ -22,9 +22,27 @@
           <span class="deck-secondary" aria-hidden="true" data-deck-browse>Browse</span>
           <input id="deck-upload-input" name="file" type="file" data-max-mb="{{ upload_mb }}" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" aria-label="Choose a PowerPoint">
         </label>
+        {% if not is_update %}
+        <fieldset class="deck-format-options">
+          <legend>Formatting options</legend>
+          <div class="deck-options">
+            <label class="deck-field"><span>Apply to</span>
+              <select name="scope"><option value="all">All text</option><option value="titles">Titles only</option><option value="body">Body text only</option></select>
+            </label>
+            <label class="deck-field"><span>Slides</span><input name="slides" type="text" maxlength="120" placeholder="All slides · e.g. 1, 3-5"></label>
+            <label class="deck-field"><span>Font</span>
+              <select name="font"><option value="">Keep current</option><option>Aptos</option><option>Arial</option><option>Calibri</option><option>Georgia</option><option>Inter</option><option>Times New Roman</option><option>Verdana</option></select>
+            </label>
+            <label class="deck-field"><span>Size (pt)</span><input name="size" type="number" min="6" max="96" step="0.5" placeholder="Keep current"></label>
+            <label class="deck-field"><span>Alignment</span>
+              <select name="alignment"><option value="">Keep current</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option><option value="justify">Justify</option></select>
+            </label>
+          </div>
+        </fieldset>
+        {% endif %}
         <label class="deck-field">
-          <span>{% if is_update %}What should change?{% else %}How should we format your slides?{% endif %}</span>
-          <textarea name="instruction" rows="3" maxlength="2000" required placeholder="{% if is_update %}Update the sales totals and summary from the attached spreadsheet.{% else %}Use Aptos 28 pt and align all titles to the left.{% endif %}"></textarea>
+          <span>{% if is_update %}What should change?{% else %}Additional instruction <small>Optional</small>{% endif %}</span>
+          <textarea name="instruction" rows="3" maxlength="2000"{% if is_update %} required{% endif %} placeholder="{% if is_update %}Update the sales totals and summary from the attached spreadsheet.{% else %}Use Aptos 28 pt and align all titles to the left.{% endif %}"></textarea>
         </label>
         <div class="deck-examples" role="group" aria-label="Example instructions">
           {% if is_update %}
@@ -50,7 +68,7 @@
         </div>
         {% endif %}
         <div class="deck-form-actions">
-          <p>Uses one AI chat message on success. Your original PPTX stays in place.</p>
+          <p>{% if is_update %}Uses one AI chat message on success.{% else %}Using a written instruction uses one AI chat message on success.{% endif %} Your original stays in place.</p>
           <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Apply formatting{% endif %}</button>
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
@@ -61,7 +79,7 @@
     <section class="deck-panel deck-review" aria-labelledby="comparison-title">
       <div class="deck-panel-head">
         <h3 id="comparison-title" tabindex="-1">Review changes</h3>
-        <a class="deck-primary" id="deck-download" download hidden>Download PPTX</a>
+        <a class="deck-primary" id="deck-download" hidden>Download PPTX</a>
       </div>
       <div class="deck-review-empty" data-deck-empty>
         <span class="deck-review-mark" aria-hidden="true"><i></i><i></i></span>

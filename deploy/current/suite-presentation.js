@@ -14,7 +14,8 @@
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
     ['Translation', translation + '/', 'Translate slides and speaker notes'],
-    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint']];
+    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint'],
+    ['Deck Update', notes + '/deck-update', 'Revise an existing PowerPoint with new content']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
   const destinations = [home, ...primary, ...products, ...secondary];
   function footer() {
@@ -412,145 +413,37 @@
         return new File([blob], 'Presentation.pptx', {type: mime});
   }
 
-  const updatePanel = document.createElement('section');
-  updatePanel.id = 'np-inline-deck-update';
-  updatePanel.hidden = true;
-  updatePanel.setAttribute('aria-label', 'Update a PowerPoint');
-  let updateEditor;
-  let updateLoading;
-  let updateRequest = 0;
-  let returnFocus;
-  let exportController;
-  let handledDeepLink = false;
-
-  function closeUpdate() {
-    updateRequest++;
-    exportController?.abort();
-    updatePanel.hidden = true;
-    if (returnFocus?.isConnected) returnFocus.focus();
-    const url = new URL(location.href);
-    if (url.searchParams.get('tool') === 'deck-update') {
-      url.searchParams.delete('tool');
-      history.replaceState(history.state, '', url);
-    }
-  }
-
-  async function loadUpdate() {
-    if (updateEditor) return;
-    if (!updateLoading) {
-      updateLoading = (async () => {
-        const response = await fetch(notes + '/deck-update/workspace', {
-          credentials: 'omit', signal: AbortSignal.timeout(12000),
-        });
-        if (!response.ok) throw new Error('The update workspace could not load.');
-        // First-party server template. Attach the known workspace fragment only.
-        const template = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const workspace = template.querySelector('[data-deck-workspace]');
-        if (!workspace || !window.NotePresoDeckEditor) throw new Error('The update workspace could not load.');
-        updatePanel.replaceChildren(workspace);
-        workspace.querySelector('[data-deck-close]').addEventListener('click', closeUpdate);
-        updateEditor = window.NotePresoDeckEditor.setup(workspace, {
-          api: notes + '/api/v1/deck-tools/update',
-          session: notes + '/_notepreso/suite-session',
-          signin: notes + '/auth/login?return_to=%2Fauth%2Fpopup-complete',
-        });
-      })().finally(() => { updateLoading = null; });
-    }
-    await updateLoading;
-  }
-
-  function showUpdateLauncherStatus(text, focus = false) {
-    const message = document.createElement('p');
-    message.className = 'deck-launch-status';
-    message.setAttribute('role', 'status');
-    message.tabIndex = -1;
-    message.textContent = text;
-    updatePanel.replaceChildren(message);
-    if (focus) message.focus();
-  }
-
-  async function openUpdate(anchor, button, exportLink = null) {
-    if (updatePanel.querySelector('[aria-busy=true]')) {
-      updatePanel.hidden = false;
-      updatePanel.scrollIntoView({block: 'start'});
-      return;
-    }
-    const sequence = ++updateRequest;
-    exportController?.abort();
-    returnFocus = button;
-    if (updatePanel.previousElementSibling !== anchor) anchor.after(updatePanel);
-    updatePanel.hidden = false;
-    updatePanel.scrollIntoView({block: 'start'});
-    if (!updateEditor) showUpdateLauncherStatus('Opening the update workspace…', true);
-    try {
-      await loadUpdate();
-      if (sequence !== updateRequest) return;
-      updatePanel.querySelector('#deck-workspace-title').focus({preventScroll: true});
-      if (!exportLink) return;
-      const controller = exportController = new AbortController();
-      button.disabled = true;
-      updateEditor.setFile(null);
-      const input = updatePanel.querySelector('input[name=file]');
-      input.disabled = true;
-      updateEditor.show('Loading the current PowerPoint export…', 'working');
-      try {
-        const file = await getExportFile(exportLink.href, controller.signal);
-        if (sequence !== updateRequest) return;
-        updateEditor.setFile(file);
-      } catch {
-        if (sequence === updateRequest) {
-          updateEditor.show('This export could not be loaded. Choose a PPTX from your device to continue.', 'error');
-        }
-      } finally {
-        if (exportController === controller) input.disabled = false;
-        button.disabled = false;
-      }
-    } catch {
-      if (sequence !== updateRequest) return;
-      showUpdateLauncherStatus('The update workspace could not load. Try opening it again.', true);
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'button';
-      close.textContent = 'Back to presentation';
-      close.addEventListener('click', closeUpdate);
-      updatePanel.append(close);
-    }
-  }
-
   function mountDeckActions() {
     if (location.pathname !== '/app') return;
+    for (const button of document.querySelectorAll('#root button.quiet')) {
+      if (/^(Load more presentations|Muat presentasi berikutnya)$/.test(button.textContent.trim())) {
+        button.dataset.npLoadMore = '';
+      }
+    }
     for (const link of document.querySelectorAll('#root a[href^="/api/generations/"][href$="/export"]')) {
       if (!/^\/api\/generations\/[a-zA-Z0-9_-]+\/export$/.test(link.getAttribute('href'))) continue;
       if (link.nextElementSibling?.hasAttribute('data-np-deck-actions')) continue;
       const actions = document.createElement('span');
       actions.dataset.npDeckActions = '';
-      const update = document.createElement('button');
-      update.type = 'button';
-      update.className = 'button';
-      update.textContent = 'Update deck';
-      update.addEventListener('click', () => openUpdate(actions.parentElement, update, link));
-      const qa = document.createElement('button');
-      qa.type = 'button';
-      qa.className = 'button';
-      qa.textContent = 'Q&A Prep';
-      qa.addEventListener('click', () => openDeckTool('/app?tool=qa', signal => getExportFile(link.href, signal), qa));
-      actions.append(update, qa);
+      for (const [label, route] of [['Update deck', '/deck-update'], ['Q&A Prep', '/app?tool=qa']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button';
+        button.textContent = label;
+        button.addEventListener('click', () => openDeckTool(route, signal => getExportFile(link.href, signal), button));
+        actions.append(button);
+      }
       link.after(actions);
     }
     const shortcuts = document.querySelector('#root .creation-shortcuts');
     if (!shortcuts || shortcuts.querySelector('[data-np-update-import]')) return;
     shortcuts.setAttribute('data-deck-shortcuts', '');
-    const launch = document.createElement('button');
-    launch.type = 'button';
+    const launch = document.createElement('a');
+    launch.href = notes + '/deck-update';
+    launch.className = 'deck-update-shortcut';
     launch.dataset.npUpdateImport = '';
-    launch.setAttribute('aria-controls', updatePanel.id);
     launch.innerHTML = '<span class="shortcut-icon" aria-hidden="true">↻</span><span><strong>Update a PowerPoint</strong><small>Revise an existing PPTX</small></span><span aria-hidden="true">→</span>';
-    launch.addEventListener('click', () => openUpdate(shortcuts.closest('section') || shortcuts.parentElement, launch));
     shortcuts.append(launch);
-    if (!handledDeepLink && new URLSearchParams(location.search).get('tool') === 'deck-update') {
-      handledDeepLink = true;
-      launch.click();
-    }
   }
   document.addEventListener('notepreso:journal-qa', event => {
     const button = event.target;

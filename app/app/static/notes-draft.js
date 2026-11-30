@@ -3,7 +3,6 @@
   const status = document.querySelector('#notes-draft-status');
   const fields = ['model', 'language', 'audience', 'depth', 'note_length', 'custom_word_limit',
     'custom_instructions', 'use_vision', 'notes_mode'];
-  const files = ['file', 'reference_document'];
   const touched = new Set();
   let database;
   let owner;
@@ -25,7 +24,7 @@
     const store = transaction.objectStore('drafts');
     names.forEach(name => {
       const input = form.elements.namedItem(name);
-      store.put(files.includes(name) ? input.files[0] ?? null : input.value, key(name));
+      store.put(input.value, key(name));
     });
     transaction.oncomplete = () => { status.textContent = 'Draft saved on this device.'; };
     transaction.onabort = storageUnavailable;
@@ -36,20 +35,14 @@
   }
 
   function remember(event) {
-    const {name, type} = event.target;
-    if (!fields.includes(name) && !files.includes(name)) return;
-    if (type === 'file' && event.type === 'input') return;
+    const {name} = event.target;
+    if (!fields.includes(name)) return;
     touched.add(name);
     save([name]);
   }
 
   form.addEventListener('input', remember);
   form.addEventListener('change', remember);
-  // File changes from drag-and-drop and file validation can be non-bubbling.
-  files.forEach(name => form.elements.namedItem(name).addEventListener('change', event => {
-    if (!event.bubbles) remember(event);
-  }));
-  form.elements.reference_document.addEventListener('notepreso:reference-invalid', remember);
   form.addEventListener('click', event => {
     if (!event.target.closest('[data-preset]')) return;
     const presetFields = ['audience', 'depth', 'note_length'];
@@ -66,7 +59,7 @@
     owner = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     const storeDatabase = await openDrafts();
     const store = storeDatabase.transaction('drafts').objectStore('drafts');
-    const values = await Promise.all([...fields, ...files].map(name => new Promise((resolve, reject) => {
+    const values = await Promise.all(fields.map(name => new Promise((resolve, reject) => {
       const request = store.get(key(name));
       request.onsuccess = () => resolve([name, request.result]);
       request.onerror = () => reject(request.error);
@@ -77,21 +70,14 @@
     for (const [name, value] of values) {
       if (touched.has(name) || value == null) continue;
       const input = form.elements.namedItem(name);
-      if (files.includes(name)) {
-        if (!(value instanceof File)) continue;
-        const transfer = new DataTransfer();
-        transfer.items.add(value);
-        input.files = transfer.files;
-      } else {
-        if (input instanceof HTMLSelectElement && !Array.from(input.options).some(option => option.value === value && !option.disabled)) continue;
-        input.value = value;
-      }
+      if (input instanceof HTMLSelectElement && !Array.from(input.options).some(option => option.value === value && !option.disabled)) continue;
+      input.value = value;
       input.dispatchEvent(new CustomEvent('change', {bubbles: true, detail: {draftRestored: true}}));
       restored = true;
     }
     if (restored) {
       form.elements.custom_instructions.dispatchEvent(new Event('input', {bubbles: true}));
-      status.textContent = 'Draft restored from this device.';
+      status.textContent = 'Settings restored from this device.';
     }
     database = storeDatabase;
     if (pending.length) save(pending);

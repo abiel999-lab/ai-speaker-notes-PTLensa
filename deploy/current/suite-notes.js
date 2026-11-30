@@ -14,7 +14,8 @@
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
     ['Translation', translation + '/', 'Translate slides and speaker notes'],
-    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint']];
+    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint'],
+    ['Deck Update', notes + '/deck-update', 'Revise an existing PowerPoint with new content']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
   const destinations = [home, ...primary, ...products, ...secondary];
   function footer() {
@@ -43,7 +44,9 @@
   const productLink = (entry) => {
     const [name, href, hint] = entry;
     const destination = new URL(href);
-    const active = destination.origin === location.origin && ((destination.pathname === '/ppt-fixer') === (location.pathname === '/ppt-fixer'));
+    const toolPages = ['/ppt-fixer', '/deck-update'];
+    const active = destination.origin === location.origin && (toolPages.includes(location.pathname) ?
+      destination.pathname === location.pathname : !toolPages.includes(destination.pathname));
     const icon = name === 'Speaker Notes' ? '<path d="M5 4h14v13H9l-4 3zM8 8h8M8 12h6"/>' :
       name === 'Presentation' ? '<path d="M3 5h18v12H3zM12 17v4M8 21h8M8 13l3-3 2 2 3-4"/>' :
       '<path d="M3 5h11M8 3v2m4 0c0 5-4 8-8 10m2-7c2 3 4 5 7 6m1 6 4-10 4 10m-6-3h4"/>';

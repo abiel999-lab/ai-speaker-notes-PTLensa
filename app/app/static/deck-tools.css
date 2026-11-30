@@ -23,7 +23,7 @@
 .deck-workspace small{font-size:.78rem;color:var(--deck-text);font-weight:400}
 .deck-field{display:grid;min-width:0;gap:6px;margin-top:16px}
 .deck-field>span small{margin-left:4px}
-.deck-field textarea,.deck-field select{width:100%;max-width:100%;min-height:42px;padding:10px 12px;border:1px solid #b9cadb;border-radius:9px;background:#fff;color:var(--deck-ink);font:inherit;font-size:.94rem}
+.deck-field textarea,.deck-field select,.deck-field input:not([type=file]){width:100%;max-width:100%;min-height:42px;padding:10px 12px;border:1px solid #b9cadb;border-radius:9px;background:#fff;color:var(--deck-ink);font:inherit;font-size:.94rem}
 .deck-field textarea{min-height:86px;resize:vertical}
 .deck-field input[type=file]{display:block;width:100%;max-width:100%;font:inherit;font-size:.86rem;color:var(--deck-text)}
 .deck-field input::file-selector-button{min-height:40px;font:inherit;font-weight:650;border:1px solid #bdcede;border-radius:8px;background:#f5f8fb;color:var(--deck-ink);margin-right:8px;padding:6px 10px;cursor:pointer}
@@ -61,16 +61,11 @@
 .deck-comparison p{white-space:pre-wrap;margin:4px 0 0;font-size:.82rem;line-height:1.45}
 .deck-comparison small{font-weight:650}
 
-/* Presentation's native shortcut cards and inline workspace. */
-.creation-shortcuts[data-deck-shortcuts]{grid-template-columns:repeat(3,minmax(0,1fr))}
-#np-inline-deck-update{scroll-margin-top:94px;margin:18px 0 24px}
-[data-np-deck-actions]{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center}
-.deck-launch-status{color:#465c75;font-size:.9rem;margin:10px 0}
 
 /* Q&A uses the same tab, status and review treatments within Speaker Notes. */
-.deck-tool-tabs{display:flex;align-items:center;gap:4px;width:max-content;max-width:100%;padding:4px;margin:0 0 16px;background:#edf3f8;border:1px solid #d5e1ed;border-radius:11px}
-.deck-tool-tabs button[role=tab]{min-height:42px;padding:8px 15px;font:inherit;font-size:.875rem;font-weight:650;color:#39536e;border:1px solid transparent;border-radius:8px;background:transparent;box-shadow:none;cursor:pointer}
-.deck-tool-tabs button[aria-selected=true]{background:#fff;border-color:#bfd3e1;color:#075c69;box-shadow:0 1px 5px #172b4d11}
+.deck-tool-tabs{display:flex;gap:20px;margin:0 0 16px;border-bottom:1px solid #d5e1ed}
+.deck-tool-tabs button[role=tab]{min-height:42px;padding:7px 4px;font:inherit;font-size:.9rem;font-weight:650;color:#465c75;border:0!important;border-bottom:2px solid transparent!important;border-radius:0;background:transparent!important;box-shadow:none!important;cursor:pointer}
+.deck-tool-tabs button[aria-selected=true]{color:#075c69;border-bottom-color:#087581!important}
 .deck-tool-tabs button:focus-visible{outline:2px solid #087581;outline-offset:2px}
 .qa-intro{margin:0 0 14px;line-height:1.5;color:#465c75;font-size:.91rem}
 .qa-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:16px 0 8px}
@@ -86,10 +81,22 @@
 .qa-citation{display:inline-block;margin:9px 0 0;padding:3px 8px;border:1px solid #c4dfe2;border-radius:5px;background:#eff7f8;color:#145c65;font-size:.76rem}
 
 @media(max-width:880px){.deck-layout{grid-template-columns:1fr}.deck-review-empty{min-height:145px}}
-@media(max-width:730px){.creation-shortcuts[data-deck-shortcuts]{grid-template-columns:1fr}.deck-workspace-main{padding:22px 16px 32px}}
+@media(max-width:730px){.deck-workspace-main{padding:22px 16px 32px}}
 @media(max-width:500px){.deck-workspace-heading{display:flex;flex-wrap:wrap}.deck-workspace-heading p{order:1}.deck-panel-head,.deck-editor-form{padding:14px}.deck-options{grid-template-columns:1fr;gap:0}.deck-form-actions{align-items:stretch;flex-direction:column}.deck-upload{grid-template-columns:auto minmax(0,1fr);gap:8px}.deck-upload [data-deck-browse]{grid-column:2;justify-self:start}.deck-comparison{grid-template-columns:1fr}.qa-actions button,.qa-actions label{width:100%}}
 
-#drop-zone[hidden],#drop-zone [hidden],#qa-source[hidden],#qa-intro[hidden],#notes-step-badge[hidden],#np-inline-deck-update[hidden]{display:none!important}
+#drop-zone[hidden],#drop-zone [hidden],#qa-source[hidden],#qa-intro[hidden],#notes-step-badge[hidden]{display:none!important}
 #qa-review{margin-top:20px}
 #qa-review h3{margin:0;font-size:1.05rem}
 #qa-review h3:focus,#deck-workspace-title:focus,#comparison-title:focus{outline:none}
+
+.deck-format-options{border:1px solid #d5e1ed;border-radius:12px;padding:0 13px 13px;margin:19px 0 0;min-inline-size:0}
+.deck-format-options legend{font-weight:650;color:#172b4d;padding:0 5px;font-size:.93rem}
+.deck-format-options .deck-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+.deck-format-options .deck-field{margin-top:9px}
+.qa-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
+.qa-options label{display:grid;gap:6px;color:#172b4d;font-size:.88rem;font-weight:650;min-width:0}
+.qa-options :is(select,input){width:100%;min-width:0;min-height:42px}
+.qa-focus{grid-column:1/-1}
+.qa-focus small{font-weight:400;color:#465c75}
+@media(max-width:620px){.qa-options{grid-template-columns:1fr}.qa-focus{grid-column:auto}}
+@media(max-width:420px){.deck-format-options .deck-options{grid-template-columns:1fr}}

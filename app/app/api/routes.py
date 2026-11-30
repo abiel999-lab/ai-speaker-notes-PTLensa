@@ -207,11 +207,23 @@ def capabilities(request: Request) -> dict[str, object]:
     }
 
 
+def notes_submission_id(owner: str, client_id: UUID) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"notepreso:notes:{owner}:{client_id}"))
+
+
+@router.get("/jobs/submissions/{client_id}", response_model=JobPublic)
+def get_notes_submission(request: Request, client_id: UUID):
+    _reject_cross_site_browser_request(request)
+    identity = _require_api_access(request)
+    return JobPublic.from_record(_owned_job(request, notes_submission_id(identity.owner_key, client_id)))
+
+
 @router.post("/jobs", status_code=status.HTTP_202_ACCEPTED, response_model=JobPublic)
 async def create_job(
     request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    client_job_id: UUID | None = Form(None),
     language: Language = Form(Language.en),
     audience: Audience = Form(Audience.general),
     depth: Depth = Form(Depth.medium),
@@ -226,6 +238,17 @@ async def create_job(
 ) -> JobPublic:
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
+    store = request.app.state.store
+    submission = notes_submission_id(identity.owner_key, client_job_id) if client_job_id else None
+    if submission is not None:
+        try:
+            previous = store.get(submission)
+        except JobNotFoundError:
+            pass
+        else:
+            if previous.owner != identity.owner_key:
+                raise HTTPException(status_code=409, detail="Choose a new submission identifier.")
+            return JobPublic.from_record(previous)
 
     reference_context = ""
     reference_name = ""
@@ -239,7 +262,6 @@ async def create_job(
         finally:
             await reference_document.close()
     settings = request.app.state.settings
-    store = request.app.state.store
     processor = request.app.state.processor
 
     try:
@@ -297,13 +319,16 @@ async def create_job(
     if source_suffix not in SUPPORTED_POWERPOINT_EXTENSIONS:
         source_suffix = ".bin"
 
-    job_id = str(uuid.uuid4())
+    job_id = submission or str(uuid.uuid4())
     if settings.database_url and settings.auth_enabled:
         owner_bucket = hashlib.sha256(identity.owner_key.encode("utf-8")).hexdigest()[:24]
         job_dir = store.base_dir / owner_bucket / job_id
     else:
         job_dir = store.base_dir / job_id
-    job_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        job_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise HTTPException(status_code=409, detail="This submission is already being accepted.") from None
     source_path = job_dir / f"original-upload{source_suffix}"
     input_path = job_dir / "input.pptx"
 

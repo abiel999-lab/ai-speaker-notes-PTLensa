@@ -73,13 +73,13 @@ function renderResult(job){
 }
 function escapeHtml(v){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML;}
 
-async function poll(jobId){
+async function poll(jobId,{awaitAcceptance=false}={}){
   sessionStorage.setItem('np.activeNotesJob',jobId);
-  let reconnectAttempt=0;
+  let reconnectAttempt=0, missing=0;
   for(;;){
     let response,job;
     try{
-      response=await fetch(`/api/v1/jobs/${jobId}`,{headers:apiHeaders({Accept:'application/json'}),signal:AbortSignal.timeout(30000)});
+      response=await fetch(`/api/v1/jobs/${awaitAcceptance ? 'submissions/' : ''}${jobId}`,{headers:apiHeaders({Accept:'application/json'}),signal:AbortSignal.timeout(30000)});
       if([408,429,500,502,503,504].includes(response.status))throw new Error('TEMPORARY_STATUS');
       if(response.ok)job=await response.json();
       reconnectAttempt=0;
@@ -89,8 +89,19 @@ async function poll(jobId){
       await sleep(Math.min(30000,1000*2**Math.min(++reconnectAttempt,5)));continue;
     }
     if(response.status===401){window.location.href='/auth/login?return_to=/app';return;}
-    if(response.status===404)sessionStorage.removeItem('np.activeNotesJob');
-    if(!response.ok)throw new Error('Unable to read processing status.');
+    if(response.status===404 && awaitAcceptance && ++missing < 45){
+      statusTitle.textContent='CHECKING SUBMISSION';
+      showNotesStatus('Waiting for the server to confirm your submission…');
+      await sleep(1250);continue;
+    }
+    if(response.status===404){sessionStorage.removeItem('np.activeNotesJob');sessionStorage.removeItem('np.notesAwaitingAcceptance');}
+    if(response.ok&&job){
+      awaitAcceptance=false;
+      lastJobId=jobId=job.id;
+      sessionStorage.setItem('np.activeNotesJob',jobId);
+      sessionStorage.removeItem('np.notesAwaitingAcceptance');
+    }
+    if(!response.ok)throw new Error(response.status===404 ? 'This job was not received or has expired. Choose your PowerPoint to start again.' : 'Unable to read processing status.');
     statusTitle.textContent=localizedStatus(job.status).toUpperCase();showNotesStatus(window.notePresoJobSummary(job));statusCount.textContent=window.notePresoSlideProgress(job)?.label||'';
     const pct=job.status==='completed'?100:window.notePresoSlideProgress(job)?.percent??5;progressBar.style.width=`${Math.max(5,pct)}%`;
     if(job.status==='completed'){
@@ -118,7 +129,12 @@ form.addEventListener('submit',async event=>{
   try{
     if (!window.NotePresoUpload) throw Error('Upload tools did not load. Refresh this page and try again.');
     upload = window.NotePresoUpload.indicator(statusMessage);
-    const response=await window.NotePresoUpload.request('/api/v1/jobs',{headers:apiHeaders({'X-Requested-With':'fetch'}),body:new FormData(form),timeout:300000},progress=>{
+    const submissionId=crypto.randomUUID();
+    const body=new FormData(form);
+    body.set('client_job_id',submissionId);
+    sessionStorage.setItem('np.activeNotesJob',submissionId);
+    sessionStorage.setItem('np.notesAwaitingAcceptance',submissionId);
+    const response=await window.NotePresoUpload.request('/api/v1/jobs',{headers:apiHeaders({'X-Requested-With':'fetch'}),body,timeout:300000},progress=>{
       uploadPhase=progress.phase;
       upload.update(progress);
       progressBar.style.width='0%';
@@ -126,6 +142,12 @@ form.addEventListener('submit',async event=>{
       showNotesStatus(window.NotePresoUpload.describe(progress,'Upload complete. Validating the PowerPoint before processing…'));
     });
     upload.hide();
+    if(response.status===409){
+      lastJobId=submissionId;uploadPhase='processing';await poll(submissionId,{awaitAcceptance:true});return;
+    }
+    if(response.status>=400 && response.status<500){
+      sessionStorage.removeItem('np.activeNotesJob');sessionStorage.removeItem('np.notesAwaitingAcceptance');
+    }
     if(response.status===413)throw Error('This file exceeds the upload size limit.');
     if(response.status>=500)throw Error('The server could not confirm this submission. Check Recent jobs before retrying.');
 
@@ -220,4 +242,4 @@ referenceInput?.addEventListener('change', async event => {
 });
 
 // Resume status polling after reauthentication or a browser reload. Never repeat POST /jobs here.
-{const resume=()=>{const active=sessionStorage.getItem('np.activeNotesJob');if(active&&/^[0-9a-f-]{36}$/i.test(active)){lastJobId=active;statusBox.classList.remove('hidden');submit.disabled=true;void poll(active).catch(error=>{submit.disabled=false;showNotesStatus(error.message,true);});}};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resume,{once:true});else resume();}
+{const resume=()=>{const active=sessionStorage.getItem('np.activeNotesJob');if(active&&/^[0-9a-f-]{36}$/i.test(active)){lastJobId=active;statusBox.classList.remove('hidden');submit.disabled=true;void poll(active,{awaitAcceptance:sessionStorage.getItem('np.notesAwaitingAcceptance')===active}).catch(error=>{submit.disabled=false;showNotesStatus(error.message,true);});}};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resume,{once:true});else resume();}

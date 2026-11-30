@@ -2,6 +2,8 @@ import io
 import json
 from email import policy
 from email.parser import BytesParser
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from pptx import Presentation
 from pptx.enum.text import PP_ALIGN
 from xlsxwriter import Workbook
 
-from app.api.deck_tools import PRESENTATION_ORIGIN, presentation_deck_cors, router
+from app.api.deck_tools import router
 from app.core.auth import COOKIE_NAME, SessionManager
 from app.core.config import Settings
 from app.core.entitlements import PlanLimitError
@@ -74,12 +76,11 @@ class Quota:
 
 
 @pytest.fixture
-def service():
+def service(tmp_path):
     app = FastAPI()
     app.include_router(router)
-    app.middleware("http")(presentation_deck_cors)
     model, quota = Model(), Quota()
-    settings = app.state.settings = Settings(auth_enabled=True)
+    settings = app.state.settings = Settings(auth_enabled=True, storage_dir=tmp_path)
     manager = app.state.session_manager = SessionManager("local-test-secret-for-session-signing")
     app.state.parser = PptxParser()
     app.state.entitlements = quota
@@ -204,36 +205,72 @@ def test_xlsx_extracts_cached_values_and_ignores_hidden_sheet():
     assert text == "Sheet: Sales\nA1: Units | B1: 16"
 
 
-def test_inline_update_cors_keeps_csrf_and_origin_checks(service, presentation):
+def wait_for_job(client, url):
+    deadline = monotonic() + 4
+    while monotonic() < deadline:
+        response = client.get(url)
+        assert response.status_code == 200
+        if response.json()["status"] != "processing":
+            return response.json()
+        sleep(0.025)
+    pytest.fail("Job did not complete")
+
+
+def test_fix_job_resumes_and_downloads_without_ai_or_reupload(service, presentation):
+    client, headers, app, model, quota = service
+    url = "/api/v1/deck-tools/fix/jobs/" + str(uuid4())
+    options = {"scope": "titles", "slides": "1", "font": "Aptos", "size": "28", "alignment": "center"}
+    started = client.post(url, files=files_for(presentation), data=options, headers=headers)
+    assert started.status_code == 202
+    saved = wait_for_job(client, url)
+    assert saved["status"] == "completed"
+    assert saved["comparison"]["total"] == 1
+    download = client.get(url + "/download")
+    assert download.status_code == 200
+    title = Presentation(io.BytesIO(download.content)).slides[0].shapes.title
+    assert title.text_frame.paragraphs[0].runs[0].font.name == "Aptos"
+    assert client.post(url, files=files_for(presentation), data=options, headers=headers).json() == saved
+    assert not model.calls and quota.used == 0
+    cookie, _ = app.state.session_manager.issue("bob", terms_version=app.state.settings.terms_version)
+    other = TestClient(app, cookies={COOKIE_NAME: cookie})
+    assert other.get(url).status_code == 404
+    assert other.get(url + "/download").status_code == 404
+
+
+def test_qa_job_polls_processing_and_applies_options_once(service, presentation):
     client, headers, _, model, quota = service
-    update = "/api/v1/deck-tools/update"
-    qa = "/api/v1/deck-tools/qa"
-    presentation_headers = {"Origin": PRESENTATION_ORIGIN}
-    preflight = client.options(update, headers={
-        **presentation_headers,
-        "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "x-csrf-token,x-requested-with",
-    })
-    assert preflight.status_code == 204
-    assert preflight.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
-    assert preflight.headers["access-control-allow-credentials"] == "true"
-    invalid = client.post(update, files=files_for(presentation),
-                          data={"instruction": "Update period."}, headers=presentation_headers)
-    assert invalid.status_code == 403
-    assert invalid.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
-    assert client.post(qa, files=files_for(presentation),
-                       headers={**headers, **presentation_headers}).status_code == 403
-    denied = client.post(update, files=files_for(presentation),
-                         data={"instruction": "Update period."},
-                         headers={**headers, "Origin": "https://untrusted.example"})
-    assert denied.status_code == 403
-    assert "access-control-allow-origin" not in denied.headers
-    assert not model.calls
+    entered, release = Event(), Event()
+    original = model.create
+
+    def delayed(**kwargs):
+        entered.set()
+        assert release.wait(3)
+        return original(**kwargs)
+
+    model.create = delayed
+    model.answers = [{"items": [{"question": "How many?", "answer": "12 units.", "slides": [1]}]}]
+    url = "/api/v1/deck-tools/qa/jobs/" + str(uuid4())
+    data = {"audience": "executive", "count": "3", "focus": "Sales", "language": "English"}
+    try:
+        assert client.post(url, files=files_for(presentation), data=data, headers=headers).status_code == 202
+        assert entered.wait(2)
+        assert client.get(url).json()["status"] == "processing"
+        assert client.post(url, files=files_for(presentation), data=data, headers=headers).status_code == 202
+    finally:
+        release.set()
+    result = wait_for_job(client, url)
+    assert result["questions"][0]["answer"] == "12 units."
+    assert len(model.calls) == quota.used == 1
+    sent = json.loads(model.calls[0]["input"].split("\n", 1)[1])
+    assert (sent["audience"], sent["question_count"], sent["focus"]) == ("executive", 3, "Sales")
+
+
+def test_update_job_reopens_result_after_completion(service, presentation):
+    client, headers, _, model, _ = service
     model.answers = [{"replacements": [{"slide": 1, "old": "October", "new": "November"}],
                       "add_slides": [], "copy_attachment": False}]
-    result = client.post(update, files=files_for(presentation), data={"instruction": "Update period."},
-                         headers={**headers, **presentation_headers})
-    assert result.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
-    _, deck = decode_result(result)
-    assert deck.slides[0].shapes.title.text == "November report"
-    assert quota.used == 1
+    url = "/api/v1/deck-tools/update/jobs/" + str(uuid4())
+    result = client.post(url, files=files_for(presentation), data={"instruction": "Update the month."}, headers=headers)
+    assert result.status_code == 202
+    assert wait_for_job(client, url)["status"] == "completed"
+    assert Presentation(io.BytesIO(client.get(url + "/download").content)).slides[0].shapes.title.text == "November report"
