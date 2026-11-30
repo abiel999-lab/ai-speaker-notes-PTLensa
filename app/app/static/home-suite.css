@@ -144,7 +144,7 @@ body.suite-home {
 .suite-tool-card h3 { margin: 12px 0 5px; font-size: 1.04rem; }
 .suite-tool-card p { margin: 0; color: var(--suite-muted); font-size: .86rem; line-height: 1.55; }
 .suite-tool-arrow { position: absolute; top: 17px; right: 17px; color: var(--suite-teal); }
-.suite-preview-band { background: #fff; border-block: 1px solid var(--suite-line); }
+.suite-preview-band { border-block: 1px solid var(--suite-line); }
 .suite-preview { max-width: 756px; padding-block: clamp(24px,4vw,44px); display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .suite-preview-intro h2 { margin-bottom: 8px; font-size: clamp(1.5rem,3vw,2rem); }
 .suite-preview-intro p { margin: 6px 0 0; color: var(--suite-muted); line-height: 1.5; }
