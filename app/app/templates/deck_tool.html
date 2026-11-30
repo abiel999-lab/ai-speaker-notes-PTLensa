@@ -3,48 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{{ title }} | NotePreso</title>
+  <meta name="theme-color" content="#172b4d">
+  <title>PPT Fixer | NotePreso</title>
+  <link rel="icon" type="image/png" href="/static/notepreso-favicon-original.png">
   <link rel="stylesheet" href="/static/app.css?v=workspace-blue-1">
-  <link rel="stylesheet" href="/static/site-chrome.css">
-  <link rel="stylesheet" href="/static/deck-tools.css?v=2">
+  <link rel="stylesheet" href="/static/site-chrome.css?v=audit-closeout-1">
+  <link rel="stylesheet" href="/static/deck-tools.css?v=workspace-1">
 </head>
-<body>
-<main class="shell deck-tool-shell" id="main-content">
-  <section class="panel">
-    <div class="panel-head"><h1>{{ title }}</h1></div>
-    <div class="panel-body">
-      <form id="deck-editor" action="/api/v1/deck-tools/{{ tool }}" enctype="multipart/form-data">
-        <label class="deck-tool-field">PowerPoint
-          <input name="file" type="file" accept=".pptx" required>
-          <span id="deck-source" class="help" role="status">PPTX up to {{ upload_mb }} MB.</span>
-        </label>
-        <label class="deck-tool-field">Instruction
-          <textarea name="instruction" rows="3" maxlength="2000" required placeholder="{{ example }}"></textarea>
-        </label>
-        {% if tool == 'update' %}
-        <label class="deck-tool-field">Data or document (optional)
-          <input name="attachment" type="file" accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
-          <span class="help">Excel, CSV, PDF, Word, TXT or Markdown, up to 10 MB.</span>
-        </label>
-        <label class="deck-tool-field">Output language
-          <select name="language"><option value="">Follow deck language</option>{% include "speaker_note_languages.html" %}</select>
-        </label>
-        {% endif %}
-        <p class="help">Successful requests use one AI chat message.</p>
-        <button class="primary" type="submit">{{ action }}</button>
-      </form>
-      <p id="deck-editor-status" role="status"></p>
-      <section id="deck-editor-result" hidden aria-labelledby="comparison-title">
-        <h2 id="comparison-title">Before and after</h2>
-        <a class="btn primary" id="deck-download" download>Download PPTX</a>
-        <ol id="deck-changes" class="deck-tool-results"></ol>
-      </section>
-    </div>
-  </section>
+<body class="deck-workspace-page">
+<header class="topbar">
+  <nav class="nav" aria-label="Primary navigation">
+    <a class="brand" href="/" aria-label="NotePreso home"><span class="workspace-logo"><img src="/static/notepreso-brand-v2.png" alt="NotePreso"></span></a>
+    <div class="nav-links"><a href="/app">Speaker Notes</a><a href="https://presentation.notepreso.com/app">Presentation</a><a href="https://translation.notepreso.com/">Translation</a><a href="/support">Help</a></div>
+  </nav>
+</header>
+<main class="deck-workspace-main" id="workspace-main">
+  {% include "deck_editor.html" %}
 </main>
-<footer class="footer"><div class="footer-inner"><a href="/app">Speaker Notes</a><a href="/support">Support</a></div></footer>
-<script src="/static/deck-handoff.js?v=1" defer></script>
-<script src="/static/deck-editor.js?v=1" defer></script>
+<footer class="footer"><div class="footer-inner"><span>NotePreso · by Actia Carbon</span><span><a href="/how-to">Guide</a> · <a href="/support">Support</a> · <a href="/privacy">Privacy</a></span></div></footer>
+<script src="/static/deck-editor.js?v=workspace-1" defer></script>
 <script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
 </body>
 </html>

@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/preview-limit.css?v=phase03-1">
 <link rel="stylesheet" href="/static/credit-wallet.css?v=ai-credits-1">
 <link rel="stylesheet" href="/static/start-workflow.css?v=readability-20261119"><link rel="stylesheet" href="/static/notes-preview.css?v=1"><link rel="stylesheet" href="/static/preflight.css?v=1"><link rel="stylesheet" href="/static/readability-audit.css?v=1"><link rel="stylesheet" href="/static/audit-type.css?v=1"><link rel="stylesheet" href="/static/mobile-targets.css?v=1"><link rel="stylesheet" href="/static/nora-support.css?v=2">
-<link rel="stylesheet" href="/static/deck-tools.css?v=1">
+<link rel="stylesheet" href="/static/deck-tools.css?v=workspace-1">
 </head>
 <body data-page="dashboard">
 <header class="topbar">
@@ -94,8 +94,8 @@
 
   <section class="panel">
     <div class="panel-head">
-      <div><h2>Upload your PowerPoint</h2></div>
-      <span class="step-badge"><span data-i18n="stepUpload">01 &middot; Upload & configure</span></span>
+      <div><h2 id="notes-panel-heading">Upload your PowerPoint</h2><h2 id="qa-panel-heading" hidden>Prepare for audience questions</h2></div>
+      <span class="step-badge" id="notes-step-badge"><span data-i18n="stepUpload">01 &middot; Upload & configure</span></span>
     </div>
     <div class="panel-body">
         <div class="deck-tool-tabs" role="tablist" aria-label="Presentation preparation">
@@ -103,10 +103,15 @@
           <button type="button" id="qa-tab" class="btn secondary" role="tab" data-prep-tab aria-selected="false" aria-controls="qa-prep" tabindex="-1">Q&amp;A Prep</button>
         </div>
       <form id="job-form" enctype="multipart/form-data">
+        <p id="qa-intro" class="qa-intro" hidden>Prepare for questions with short suggested answers and references to your slides.</p>
+        <div id="qa-source" class="qa-source" hidden>
+          <div><small>PowerPoint source</small><strong id="qa-source-name"></strong></div>
+          <button id="qa-change-source" type="button" class="btn secondary">Use a different file</button>
+        </div>
         <label class="drop" id="drop-zone" for="file">
           <span class="drop-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v5h14v-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <strong data-i18n="selectFile">Choose or drag a PowerPoint file here</strong>
-          <span>PowerPoint files up to {{ max_upload_mb }} MB. Your original stays unchanged.</span>
+          <span id="notes-upload-limit">PowerPoint files up to {{ max_upload_mb }} MB. Your original stays unchanged.</span><span id="qa-upload-limit" hidden>PPTX up to {{ [max_upload_mb, 30] | min }} MB</span>
           <input id="file" name="file" type="file" accept=".ppt,.pptx,.pptm,.pps,.ppsx,.ppsm,.pot,.potx,.potm,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation" required>
           <span id="file-selected" class="file-selected hidden"></span>
         </label>
@@ -161,14 +166,17 @@
         </div>
         <p id="notes-draft-status" class="help" role="status"></p>
         </div>
-        <div id="qa-prep" role="tabpanel" aria-labelledby="qa-tab" hidden>
-          <div class="deck-tool-controls">
+        <div id="qa-prep" class="qa-prep" role="tabpanel" aria-labelledby="qa-tab" hidden>
+          <div class="qa-actions">
             <label><span>Answer language</span><select id="qa-language"><option value="" selected>Follow deck language</option>{% include "speaker_note_languages.html" %}</select></label>
             <button type="button" id="qa-generate" class="primary">Generate Q&amp;A</button>
           </div>
-          <p class="help">Uses text from your PowerPoint. Successful requests use one AI chat message.</p>
-          <p id="qa-status" role="status"></p>
-          <ol id="qa-results" class="deck-tool-results"></ol>
+          <p class="help">Uses one AI chat message on success.</p>
+          <p id="qa-status" class="deck-status" role="status" hidden></p>
+          <section id="qa-review" aria-labelledby="qa-review-title" hidden>
+            <h3 id="qa-review-title" tabindex="-1">Practice questions</h3>
+            <ol id="qa-results" class="qa-results"></ol>
+          </section>
         </div>
       </form>
     </div>
@@ -196,7 +204,7 @@
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>
 <script src="/static/app.js?v=draft-local-1" defer></script>
 <script src="/static/deck-handoff.js?v=1" defer></script>
-<script src="/static/qa-prep.js?v=1" defer></script>
+<script src="/static/qa-prep.js?v=workspace-1" defer></script>
 <script src="/static/notes-draft.js?v=local-restore-1" defer></script>
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>

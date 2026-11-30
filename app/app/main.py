@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
+from app.api.deck_tools import PRESENTATION_EDITOR_PATH, PRESENTATION_ORIGIN, presentation_deck_cors
 from app.api.deck_tools import router as deck_tools_router
 from app.api.platform_routes import router as platform_router
 from app.api.account_routes import router as account_router
@@ -175,6 +176,7 @@ app.include_router(billing_router)
 app.include_router(platform_router)
 app.include_router(document_router)
 app.include_router(deck_tools_router)
+app.middleware("http")(presentation_deck_cors)
 app.include_router(router)
 app.include_router(chat_router)
 app.include_router(general_chat_router)
@@ -621,25 +623,28 @@ from app.api.translation_routes import router as translation_router
 app.include_router(translation_router)
 
 
+
 @app.get("/ppt-fixer", response_class=HTMLResponse)
-@app.get("/deck-update", response_class=HTMLResponse)
-def deck_tool_page(request: Request):
+def ppt_fixer_page(request: Request):
     if settings.auth_enabled and request_identity(request) is None:
-        target = quote(request.url.path, safe="")
-        login = "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
+        login = "/auth/login?return_to=/ppt-fixer" if settings.keycloak_enabled else "/login"
         return RedirectResponse(login, status_code=303)
-    fixer = request.url.path == "/ppt-fixer"
     return templates.TemplateResponse(
         request=request,
         name="deck_tool.html",
-        context={
-            "tool": "fix" if fixer else "update",
-            "title": "PPT Fixer" if fixer else "Deck Update",
-            "action": "Apply" if fixer else "Update deck",
-            "example": (
-                "Use Aptos 28 pt and align all titles to the left."
-                if fixer else "Update the sales totals and summary using the attached spreadsheet."
-            ),
-            "upload_mb": min(settings.max_upload_mb, 30),
-        },
+        context={"tool": "fix", "upload_mb": min(settings.max_upload_mb, 30)},
+    )
+
+
+@app.get("/deck-update", include_in_schema=False)
+def deck_update_redirect():
+    return RedirectResponse(PRESENTATION_ORIGIN + "/app?tool=deck-update", status_code=303)
+
+
+@app.get(PRESENTATION_EDITOR_PATH, response_class=HTMLResponse, include_in_schema=False)
+def deck_update_workspace(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="deck_editor.html",
+        context={"tool": "update", "upload_mb": min(settings.max_upload_mb, 30)},
     )

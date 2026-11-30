@@ -9,7 +9,7 @@ from threading import BoundedSemaphore
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.core.entitlements import PlanLimitError
@@ -26,6 +26,29 @@ from app.services.update_attachment import attachment_text
 
 router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
+PRESENTATION_ORIGIN = "https://presentation.notepreso.com"
+PRESENTATION_EDITOR_PATH = "/deck-update/workspace"
+PRESENTATION_UPDATE_PATH = "/api/v1/deck-tools/update"
+
+
+async def presentation_deck_cors(request: Request, call_next):
+    """Expose exactly the inline update form and API to the Presentation workspace."""
+    if request.url.path not in {PRESENTATION_EDITOR_PATH, PRESENTATION_UPDATE_PATH}:
+        return await call_next(request)
+
+    trusted = request.headers.get("origin") == PRESENTATION_ORIGIN
+    if trusted and request.method == "OPTIONS":
+        response = Response(status_code=204)
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Requested-With, X-CSRF-Token"
+        response.headers["Access-Control-Max-Age"] = "600"
+    else:
+        response = await call_next(request)
+    response.headers.add_vary_header("Origin")
+    if trusted:
+        response.headers["Access-Control-Allow-Origin"] = PRESENTATION_ORIGIN
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+    return response
 # One deck-tool operation per app process to bound peak memory and temporary files.
 _slots = BoundedSemaphore(1)
 
@@ -40,8 +63,9 @@ def deck_slot():
         _slots.release()
 
 
-def access(request: Request):
-    _reject_cross_site_browser_request(request)
+def access(request: Request, *, presentation_update: bool = False):
+    if not (presentation_update and request.headers.get("origin") == PRESENTATION_ORIGIN):
+        _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
     service = request.app.state.chat_service
     if not service or service.client is None:
@@ -184,7 +208,7 @@ def update(
     language: Language | None = Form(None),
     attachment: UploadFile | None = File(None),
 ):
-    owner, client, model = access(request)
+    owner, client, model = access(request, presentation_update=True)
     if not instruction.strip():
         raise HTTPException(422, "Describe the update you want.")
     with deck_slot(), uploaded_pptx(request, file) as path:

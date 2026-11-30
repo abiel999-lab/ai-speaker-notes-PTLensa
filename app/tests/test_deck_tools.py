@@ -12,7 +12,7 @@ from pptx import Presentation
 from pptx.enum.text import PP_ALIGN
 from xlsxwriter import Workbook
 
-from app.api.deck_tools import router
+from app.api.deck_tools import PRESENTATION_ORIGIN, presentation_deck_cors, router
 from app.core.auth import COOKIE_NAME, SessionManager
 from app.core.config import Settings
 from app.core.entitlements import PlanLimitError
@@ -77,6 +77,7 @@ class Quota:
 def service():
     app = FastAPI()
     app.include_router(router)
+    app.middleware("http")(presentation_deck_cors)
     model, quota = Model(), Quota()
     settings = app.state.settings = Settings(auth_enabled=True)
     manager = app.state.session_manager = SessionManager("local-test-secret-for-session-signing")
@@ -201,3 +202,38 @@ def test_xlsx_extracts_cached_values_and_ignores_hidden_sheet():
         workbook.add_worksheet("Hidden").hide()
     text = attachment_text("sales.xlsx", stream.getvalue())
     assert text == "Sheet: Sales\nA1: Units | B1: 16"
+
+
+def test_inline_update_cors_keeps_csrf_and_origin_checks(service, presentation):
+    client, headers, _, model, quota = service
+    update = "/api/v1/deck-tools/update"
+    qa = "/api/v1/deck-tools/qa"
+    presentation_headers = {"Origin": PRESENTATION_ORIGIN}
+    preflight = client.options(update, headers={
+        **presentation_headers,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "x-csrf-token,x-requested-with",
+    })
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
+    assert preflight.headers["access-control-allow-credentials"] == "true"
+    invalid = client.post(update, files=files_for(presentation),
+                          data={"instruction": "Update period."}, headers=presentation_headers)
+    assert invalid.status_code == 403
+    assert invalid.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
+    assert client.post(qa, files=files_for(presentation),
+                       headers={**headers, **presentation_headers}).status_code == 403
+    denied = client.post(update, files=files_for(presentation),
+                         data={"instruction": "Update period."},
+                         headers={**headers, "Origin": "https://untrusted.example"})
+    assert denied.status_code == 403
+    assert "access-control-allow-origin" not in denied.headers
+    assert not model.calls
+    model.answers = [{"replacements": [{"slide": 1, "old": "October", "new": "November"}],
+                      "add_slides": [], "copy_attachment": False}]
+    result = client.post(update, files=files_for(presentation), data={"instruction": "Update period."},
+                         headers={**headers, **presentation_headers})
+    assert result.headers["access-control-allow-origin"] == PRESENTATION_ORIGIN
+    _, deck = decode_result(result)
+    assert deck.slides[0].shapes.title.text == "November report"
+    assert quota.used == 1
