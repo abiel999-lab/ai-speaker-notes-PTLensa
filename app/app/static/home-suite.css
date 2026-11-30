@@ -10,7 +10,7 @@ body.suite-home {
 }
 .suite-home [hidden] { display: none !important; }
 .suite-home :is(a,button,summary,[tabindex]):focus-visible { outline: 3px solid #21858b; outline-offset: 4px; }
-.suite-home :is(#notepreso-apps,#try-card) { scroll-margin-top: 6rem; }
+.suite-home :is(#notepreso-apps,#try-card,#how-it-works) { scroll-margin-top: 6rem; }
 .suite-hero {
   max-width: calc(var(--suite-width) + 56px);
   margin: auto;
