@@ -135,8 +135,8 @@
 .deck-project-bar { background: #fff; }
 .deck-project-bar a { min-width: 36px; font-size: 1rem; }
 .deck-presentation-page .deck-workspace-main { width: min(100%, 1160px); padding-block: 30px 56px; }
-.deck-presentation-page .deck-layout { grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr); }
-.deck-presentation-page .deck-workspace-heading { margin-bottom: 24px; }
+.deck-presentation-page .deck-layout { grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr); gap: 24px; }
+.deck-presentation-page .deck-workspace-heading { margin-bottom: 28px; row-gap: 10px; }
 .deck-presentation-page .deck-workspace-heading h1 { font-size: clamp(1.6rem, 3vw, 2rem); }
 .deck-presentation-page .deck-panel { border-radius: 13px; box-shadow: none; }
 .deck-presentation-page .deck-review-empty { background: #f4f7fb; min-height: 200px; margin: 16px; border-radius: 10px; }
@@ -144,4 +144,22 @@
 .deck-presentation-page .deck-workspace :is(button, a).deck-primary:hover { background: #0c3e63; }
 @media (max-width: 880px) {
   .deck-presentation-page .deck-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+.deck-presentation-page .deck-panel-head { padding: 18px 22px; }
+.deck-presentation-page .deck-panel-head h3 { font-weight: 650; line-height: 1.4; }
+.deck-presentation-page .deck-editor-form { padding: 22px; }
+.deck-presentation-page .deck-field { gap: 10px; margin-top: 24px; }
+.deck-presentation-page .deck-field > span { font-weight: 600; }
+.deck-presentation-page .deck-field textarea { min-height: 108px; line-height: 1.55; }
+.deck-presentation-page .deck-options { gap: 22px; }
+.deck-presentation-page .deck-options .deck-field small { line-height: 1.5; }
+.deck-presentation-page .deck-examples { margin-top: 12px; gap: 8px; }
+.deck-presentation-page .deck-form-actions { margin-top: 24px; padding-top: 18px; }
+.deck-presentation-page .deck-review-empty { margin: 20px; gap: 12px; }
+@media (max-width: 600px) {
+  .deck-presentation-page .deck-editor-form,
+  .deck-presentation-page .deck-panel-head { padding: 18px; }
+  .deck-presentation-page .deck-options { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .deck-presentation-page .deck-review-empty { margin: 16px; }
 }
