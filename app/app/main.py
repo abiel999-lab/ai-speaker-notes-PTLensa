@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
 from app.api.deck_tools import router as deck_tools_router
-from app.api.suite_routes import RELOGIN_COOKIE, host_product, legacy_product_redirect, router as suite_router
+from app.api.suite_routes import HANDOFF, RELOGIN_COOKIE, host_product, legacy_product_redirect, router as suite_router
 from app.core.suite_state import SuiteState
 from app.core.suite_guides import FOOTER, GUIDES
 from app.api.platform_routes import router as platform_router
@@ -650,6 +650,9 @@ def deck_tool_page(request: Request):
         login = "/auth/suite/start" if origin_product else (
             "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
         )
+        handoff = request.query_params.get("handoff", "")
+        if origin_product == "updater" and HANDOFF.fullmatch(handoff):
+            login += "?handoff=" + handoff
         return RedirectResponse(login, status_code=303)
     return templates.TemplateResponse(
         request=request,

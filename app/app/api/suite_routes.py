@@ -22,6 +22,7 @@ WORKSPACES = {"fixer": "/", "updater": "/deck-update"}
 FLOW_COOKIE = "__Secure-np_suite_flow"
 RELOGIN_COOKIE = "__Secure-np_suite_relogin"
 CODE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+HANDOFF = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
 def host_product(request: Request) -> str | None:
@@ -44,12 +45,14 @@ def legacy_product_redirect(request: Request, product: str) -> RedirectResponse 
 
 
 @router.get("/auth/suite/start")
-def start(request: Request, page: str = ""):
+def start(request: Request, page: str = "", handoff: str = ""):
     product = host_product(request)
     if not product:
         raise HTTPException(404)
     state = secrets.token_urlsafe(32)
     destination = "/how-to" if page == "guide" else WORKSPACES[product]
+    if product == "updater" and page != "guide" and HANDOFF.fullmatch(handoff):
+        destination += "#handoff=" + handoff
     request.app.state.suite_sessions.put("flow", state, [product, destination], 600)
     url = NOTES + "/auth/suite/connect?" + urlencode({"product": product, "state": state})
     response = RedirectResponse(url, status_code=303)

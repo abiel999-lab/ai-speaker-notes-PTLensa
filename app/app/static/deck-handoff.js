@@ -1,6 +1,7 @@
 (() => {
   const origin = 'https://presentation.notepreso.com';
-  const nonce = new URLSearchParams(location.hash.slice(1)).get('handoff');
+  const url = new URL(location.href);
+  const nonce = new URLSearchParams(url.hash.slice(1)).get('handoff') || url.searchParams.get('handoff');
   const source = window.opener;
   if (!nonce || !/^[0-9a-f-]{36}$/.test(nonce) || !source) return;
 
@@ -10,7 +11,8 @@
     const file = event.data.file;
     if (!(file instanceof File) || !/\.pptx$/i.test(file.name) || !file.size || file.size > 30 * 1024 * 1024) return;
     window.removeEventListener('message', receive);
-    history.replaceState(null, '', location.pathname + location.search);
+    url.searchParams.delete('handoff');
+    history.replaceState(null, '', url.pathname + url.search);
     window.opener = null;
     document.dispatchEvent(new CustomEvent('notepreso:deck', {detail: file}));
   }

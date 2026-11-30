@@ -26,7 +26,10 @@ def test_browser_bound_handoff_and_logout_revocation(tmp_path):
     with TestClient(app, follow_redirects=False) as browser:
         notes = suite_routes.NOTES
         for product, target in suite_routes.TARGETS.items():
-            start = browser.get(target + "/auth/suite/start", params={"page": "guide"})
+            handoff = "52c0680c-5636-491e-a2f1-7e2731c920a2"
+            params = {"page": "guide"} if product == "fixer" else {"handoff": handoff}
+            expected = "/how-to" if product == "fixer" else "/deck-update#handoff=" + handoff
+            start = browser.get(target + "/auth/suite/start", params=params)
             browser.cookies.set(COOKIE_NAME, token, domain="notepreso.com")
             grant = browser.get(start.headers["location"])
             code = parse_qs(urlsplit(grant.headers["location"]).fragment)["code"][0]
@@ -35,7 +38,7 @@ def test_browser_bound_handoff_and_logout_revocation(tmp_path):
                 assert other.post(redeem, headers={"Origin": target}, json={"code": code}).status_code == 400
             assert browser.post(redeem, headers={"Origin": notes}, json={"code": code}).status_code == 403
             response = browser.post(redeem, headers={"Origin": target}, json={"code": code})
-            assert response.json() == {"next": "/how-to"}
+            assert response.json() == {"next": expected}
             assert "Domain=" not in response.headers["set-cookie"]
             assert browser.post(redeem, headers={"Origin": target}, json={"code": code}).status_code == 400
 

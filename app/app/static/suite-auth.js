@@ -14,8 +14,11 @@
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code}),
       });
       const session = await response.json();
-      if (!response.ok || !['/','/how-to','/deck-update'].includes(session.next)) throw Error();
-      location.replace(session.next);
+      const next = session.next;
+      const workspace = ['/','/how-to','/deck-update'].includes(next);
+      const handoff = /^\/deck-update#handoff=[0-9a-f-]{36}$/.test(next);
+      if (!response.ok || (!workspace && !handoff)) throw Error();
+      location.replace(next);
     } catch { status.textContent = 'Your shared session could not be confirmed. Return to the workspace and try again.'; }
   })();
 })();

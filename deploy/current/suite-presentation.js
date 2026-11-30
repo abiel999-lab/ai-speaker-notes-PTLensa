@@ -323,7 +323,8 @@
   function openDeckTool(route, getFile, button) {
     const nonce = crypto.randomUUID();
     const targetOrigin = route === '/deck-update' ? presentation : notes;
-    const tool = window.open(targetOrigin + route + '#handoff=' + nonce, '_blank');
+    const handoff = route === '/deck-update' ? '?handoff=' : '#handoff=';
+    const tool = window.open(targetOrigin + route + handoff + nonce, '_blank');
     if (!tool) {
       location.assign(targetOrigin + route);
       return;
