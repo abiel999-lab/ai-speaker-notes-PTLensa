@@ -35,7 +35,7 @@
 <script src="/static/np-analytics-v1.js" defer></script>
 <link rel="stylesheet" href="/static/nora-support.css?v=1">
 <link rel="stylesheet" href="/static/suite-shared.css">
-<link rel="stylesheet" href="/static/home-suite.css?v=3">
+<link rel="stylesheet" href="/static/home-suite.css?v=4">
 </head>
 <body class="suite-home" data-authenticated="{{ 'true' if authenticated else 'false' }}" data-preview-slides="{{ free_preview_slides }}">
   <header class="site-header" id="site-header">
@@ -66,6 +66,7 @@
   <a class="start-skip" href="#home-main">Skip to main content</a>
   <main id="home-main">
     {% include "home_product_demos.html" %}
+    {% include "home_workflows.html" %}
 
     <section class="suite-preview-band" aria-labelledby="suite-preview-heading">
       <div class="suite-preview">
@@ -146,6 +147,8 @@
         <h2>Questions before you begin</h2>
         <details><summary>Do I need a separate account for each tool?</summary><p>Your NotePreso account signs you into each workspace. Feature access and usage depend on your plan.</p></details>
         <details><summary>How much can I try for free?</summary><p>Speaker Notes includes {{ free_weekly_presentations }} previews each week, up to {{ free_preview_slides }} slides per preview. Your next reset is <span data-free-reset>shown in your local time when available</span>.</p></details>
+        <details><summary>What does Pro unlock?</summary><p>Pro gives you access to Presentation, Journal to PPT, and Translator, plus full-deck Speaker Notes using your shared AI Credits. Tools such as Deck Update and Q&amp;A Prep use your AI chat allowance. <a href="/pricing">Compare plans and usage</a>.</p></details>
+        <details><summary>What should I check before sharing?</summary><p>Verify names, figures, and source references. If you translated or reformatted a deck, open the output in PowerPoint to check how text fits before sharing it.</p></details>
         <details><summary>Will NotePreso change my original PowerPoint?</summary><p>Speaker Notes, Translator, PPT Fixer, and Deck Update produce a separate PowerPoint for you to review and download.</p></details>
         <details><summary>Do the examples use my files?</summary><p>The interactive demos use sample data. To work on your own slides, open the relevant workspace or use the Speaker Notes uploader on this page.</p></details>
       </div>

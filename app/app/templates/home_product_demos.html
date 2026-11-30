@@ -77,7 +77,10 @@
     {% for id, title, description, href, cta, source, action, filename, headline, result, detail in tools %}
     <a class="suite-tool-card" href="{{ href }}">
       <span class="suite-tool-icon" aria-hidden="true">{{ {"presentation":"▤","journal":"☷","update":"↻","fixer":"Aa","translation":"文","notes":"≡","qa":"?"}[id] }}</span>
-      <h3>{{ title }}</h3><p>{{ description }}</p><span class="suite-tool-arrow" aria-hidden="true">↗</span>
+      <h3>{{ title }}</h3><p>{{ description }}</p>
+      {% if id in ['presentation', 'journal', 'translation'] %}<span class="suite-plan-label">Pro</span>
+      {% elif id == 'notes' %}<span class="suite-plan-label">Free preview</span>{% endif %}
+      <span class="suite-tool-arrow" aria-hidden="true">↗</span>
     </a>
     {% endfor %}
   </div>
