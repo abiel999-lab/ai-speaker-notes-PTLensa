@@ -37,6 +37,18 @@ class AccessTests(unittest.TestCase):
  def test_csrf_and_ownership(self):
   self.login();self.assertEqual(self.client.post('/api/jobs',headers={'Origin':m.ORIGIN}).status_code,403)
   self.assertEqual(self.client.get('/api/jobs/'+self.owner).status_code,404)
+ def test_logout_rejects_previous_session_cookie(self):
+  who=self.login()
+  token=self.client.cookies.get(m.COOKIE)
+  headers={'Origin':m.ORIGIN,'X-CSRF-Token':who.csrf}
+  self.assertEqual(self.client.post('/api/auth/logout',headers=headers).status_code,200)
+  replay=TestClient(m.app,base_url=m.ORIGIN,cookies={m.COOKIE:token})
+  self.assertFalse(replay.get('/api/session').json()['authenticated'])
+ def test_guide_sign_in_keeps_guide_destination(self):
+  start=self.client.get('/auth/login?page=guide',follow_redirects=False)
+  self.assertEqual(start.status_code,303)
+  login=m.LOGIN.parse(start.cookies.get(m.LOGIN_COOKIE))
+  self.assertEqual(login.terms_version,'translation-login-guide-v1')
  def test_language_catalog_and_guide(self):
   self.assertEqual(self.client.get('/how-to').status_code,200)
   self.login()

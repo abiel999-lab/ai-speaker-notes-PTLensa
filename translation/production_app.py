@@ -147,15 +147,15 @@ def reconcile_loop():
    except Exception:continue
 @asynccontextmanager
 async def lifespan(app):
- with auth_database() as db:
-  db.execute('CREATE TABLE IF NOT EXISTS used_tickets (jti TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
-  db.execute('CREATE TABLE IF NOT EXISTS revoked_sessions (session TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
  for file in ROOT.glob('*/job.json'):
   d=read(file.parent)
   if d['status'] in {'queued','processing','reconciling'}:enqueue(file.parent.name)
  thread=threading.Thread(target=reconcile_loop,daemon=True);thread.start()
  yield
  STOP.set();POOL.shutdown(wait=True)
+with auth_database() as db:
+ db.execute('CREATE TABLE IF NOT EXISTS used_tickets (jti TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
+ db.execute('CREATE TABLE IF NOT EXISTS revoked_sessions (session TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
 app=FastAPI(title='NotePreso Translator',docs_url=None,redoc_url=None,lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=Path(__file__).parent/'static'),name='static')
 @app.middleware('http')
