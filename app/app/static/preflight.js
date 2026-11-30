@@ -82,7 +82,12 @@
    return true;
    }finally{state.confirming=false;}
   };
-  file.addEventListener('change',()=>void inspect(file.files?.[0]));
+  function inspectNotesFile(){
+   if(form.querySelector('#notes-options')?.hidden)return;
+   void inspect(file.files?.[0]);
+  }
+  file.addEventListener('change',inspectNotesFile);
+  form.addEventListener('notepreso:prep-tab',inspectNotesFile);
   form.addEventListener('change',event=>{if(event.target!==file&&event.target!==ack){if(event.target.name==='notes_mode')ack.checked=false;render();}});
   document.addEventListener('notepreso:planchange',event=>{if(!state.data)return;const plan=event.detail;if(plan?.plan!==state.data.plan){state.data=null;summary.textContent='Your plan changed. Press process to check this file again.';}else if(plan?.credits)state.data.credits_available=Number(plan.credits.total||0);render();});
  }

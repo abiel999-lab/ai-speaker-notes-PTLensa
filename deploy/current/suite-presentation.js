@@ -13,7 +13,8 @@
   const products = [['Speaker Notes', notes + '/app', 'Add notes to your slides'],
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
-    ['Translation', translation + '/', 'Translate slides and speaker notes']];
+    ['Translation', translation + '/', 'Translate slides and speaker notes'],
+    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
   const destinations = [home, ...primary, ...products, ...secondary];
   function footer() {
@@ -348,7 +349,106 @@
     if (document.body.firstElementChild !== skipLink) document.body.prepend(skipLink);
   }
   let scheduled=false;
-  function enhance(){scheduled=false;mountHeader();mountSkipLink();footer();}
+  function openDeckTool(route, getFile, button) {
+    const nonce = crypto.randomUUID();
+    const tool = window.open(notes + route + '#handoff=' + nonce, '_blank');
+    if (!tool) {
+      location.assign(notes + route);
+      return;
+    }
+
+    const controller = new AbortController();
+    let ready = false;
+    let file;
+    const stop = () => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onReady);
+      controller.abort();
+    };
+    const send = () => {
+      if (!ready || !file) return;
+      tool.postMessage({type: 'notepreso:deck', nonce, file}, notes);
+      stop();
+    };
+    function onReady(event) {
+      if (event.source !== tool || event.origin !== notes || event.data?.nonce !== nonce ||
+          event.data.type !== 'notepreso:ready') return;
+      ready = true;
+      send();
+    }
+    const timer = setTimeout(stop, 120000);
+    window.addEventListener('message', onReady);
+    button.disabled = true;
+
+    void (async () => {
+      try {
+        file = await getFile(controller.signal);
+        send();
+      } catch {
+        const message = document.createElement('small');
+        message.role = 'status';
+        message.textContent = 'Download the PowerPoint and upload it in the new tab.';
+        button.parentElement?.querySelector('[data-np-deck-message]')?.remove();
+        message.dataset.npDeckMessage = '';
+        button.after(message);
+        stop();
+      } finally {
+        button.disabled = false;
+      }
+    })();
+  }
+
+  async function getExportFile(url, signal) {
+        const response = await fetch(url, {
+          cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        });
+        const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+        if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== mime ||
+            Number(response.headers.get('content-length')) > 30 * 1024 * 1024) {
+          throw new Error('PowerPoint export is unavailable for transfer.');
+        }
+        const blob = await response.blob();
+        if (!blob.size || blob.size > 30 * 1024 * 1024) throw new Error('PowerPoint exceeds the transfer limit.');
+        return new File([blob], 'Presentation.pptx', {type: mime});
+  }
+
+  function mountDeckActions() {
+    if (location.pathname !== '/app') return;
+    for (const link of document.querySelectorAll('#root a[href^="/api/generations/"][href$="/export"]')) {
+      if (!/^\/api\/generations\/[a-zA-Z0-9_-]+\/export$/.test(link.getAttribute('href'))) continue;
+      if (link.nextElementSibling?.hasAttribute('data-np-deck-actions')) continue;
+      const actions = document.createElement('span');
+      actions.dataset.npDeckActions = '';
+      for (const [label, url] of [['Update deck', '/deck-update'], ['Q&A Prep', '/app?tool=qa']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button';
+        button.textContent = label;
+        button.addEventListener('click', () => openDeckTool(url, signal => getExportFile(link.href, signal), button));
+        actions.append(button);
+      }
+      link.after(actions);
+    }
+    const toolbar = document.querySelector('#root .library-heading');
+    if (toolbar && !toolbar.querySelector('[data-np-update-import]')) {
+      const link = document.createElement('a');
+      link.className = 'button';
+      link.href = notes + '/deck-update';
+      link.dataset.npUpdateImport = '';
+      link.textContent = 'Update a PowerPoint';
+      toolbar.append(link);
+    }
+  }
+  document.addEventListener('notepreso:journal-qa', event => {
+    const button = event.target;
+    const file = event.detail;
+    if (!(button instanceof HTMLButtonElement) || !(file instanceof File)) return;
+    openDeckTool('/app?tool=qa', async () => {
+      if (!file.size || file.size > 30 * 1024 * 1024) throw new Error('The PowerPoint exceeds the transfer limit.');
+      return file;
+    }, button);
+  });
+  function enhance(){scheduled=false;mountHeader();mountSkipLink();footer();mountDeckActions();}
   function schedule(){if(!scheduled){scheduled=true;requestAnimationFrame(enhance);}}
   function start(){enhance();void refreshSession();const root=document.getElementById('root');if(root)new MutationObserver(schedule).observe(root,{childList:true,subtree:true});}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();

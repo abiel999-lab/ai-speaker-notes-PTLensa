@@ -13,7 +13,8 @@
   const products = [['Speaker Notes', notes + '/app', 'Add notes to your slides'],
     ['Presentation', presentation + '/app', 'Create and manage presentations'],
     ['Journal to PPT', presentation + '/app?tool=journal', 'Turn a research journal into one PowerPoint'],
-    ['Translation', translation + '/', 'Translate slides and speaker notes']];
+    ['Translation', translation + '/', 'Translate slides and speaker notes'],
+    ['PPT Fixer', notes + '/ppt-fixer', 'Apply formatting changes to your PowerPoint']];
   const secondary = [['Help', notes + '/support'], ['Guide', productHome + 'how-to'], ['Terms', notes + '/terms'], ['Privacy', notes + '/privacy'], ['Refund Policy', notes + '/refund-policy']];
   const destinations = [home, ...primary, ...products, ...secondary];
   function footer() {

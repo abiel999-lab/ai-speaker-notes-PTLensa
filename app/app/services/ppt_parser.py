@@ -27,7 +27,14 @@ class PptxParser:
             # before conversion, validation or the next preflight/retry starts.
             gc.collect()
 
-    def _parse(self, path: Path) -> PresentationDeck:
+    def parse_with_notes(self, path: Path) -> tuple[PresentationDeck, dict[int, str]]:
+        notes: dict[int, str] = {}
+        try:
+            return self._parse(path, notes), notes
+        finally:
+            gc.collect()
+
+    def _parse(self, path: Path, notes: dict[int, str] | None = None) -> PresentationDeck:
         presentation = Presentation(path)
         slides: list[SlideContent] = []
 
@@ -85,7 +92,10 @@ class PptxParser:
             try:
                 if slide.has_notes_slide:
                     text_frame = slide.notes_slide.notes_text_frame
-                    has_existing_notes = bool(text_frame and text_frame.text.strip())
+                    note = text_frame.text.strip() if text_frame else ""
+                    has_existing_notes = bool(note)
+                    if notes is not None and note:
+                        notes[number] = note[:1000]
             except Exception:
                 # Broken notes structures are repaired later by PptxNotesWriter.
                 has_existing_notes = False

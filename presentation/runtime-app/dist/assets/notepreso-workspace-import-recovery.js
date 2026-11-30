@@ -588,7 +588,11 @@ function NotePresoWorkspace({ studio: e, lang }) {
         H("button", {className:"button",type:"button",disabled:reviewIndex+1>=slides,onClick:()=>setReviewIndex(reviewIndex+1)},"Next"))
         : H("p",{role:"status"},slides+" slides generated. The visual preview could not be rendered. Download the PowerPoint to view the slides."),
       H("p", {role: "status"}, prep ? "Creating PowerPoint…" : journalReady ? "PowerPoint ready to download." : journalOutput ? "Settings changed. Generate again to download the updated PowerPoint." : ""),
-      journalReady && H("button", {className: "button primary", type: "button", disabled: prep, onClick: downloadJournal}, "Download PowerPoint"));
+      journalReady && H("button", {className: "button primary", type: "button", disabled: prep, onClick: downloadJournal}, "Download PowerPoint"),
+      journalReady && H("button", {className:"button",type:"button",disabled:prep,onClick:event=>{
+        const file = new File([journalOutput.blob], "Journal.pptx", {type:journalOutput.blob.type});
+        event.currentTarget.dispatchEvent(new CustomEvent("notepreso:journal-qa", {bubbles:true,detail:file}));
+      }}, "Q&A Prep"));
   }
   async function generate() {
     if(journalExportMode)return exportJournal();

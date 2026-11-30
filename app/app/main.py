@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
+from app.api.deck_tools import router as deck_tools_router
 from app.api.platform_routes import router as platform_router
 from app.api.account_routes import router as account_router
 from app.api.billing_routes import router as billing_router, sandbox_account_allowed
@@ -173,6 +174,7 @@ app.include_router(account_router)
 app.include_router(billing_router)
 app.include_router(platform_router)
 app.include_router(document_router)
+app.include_router(deck_tools_router)
 app.include_router(router)
 app.include_router(chat_router)
 app.include_router(general_chat_router)
@@ -312,8 +314,9 @@ def home(request: Request):
 def workspace(request: Request):
     identity = request_identity(request)
     if settings.auth_enabled and identity is None:
+        destination = "/app?tool=qa" if request.query_params.get("tool") == "qa" else "/app"
         return RedirectResponse(
-            "/auth/login?return_to=/app" if settings.keycloak_enabled else "/login",
+            "/auth/login?return_to=" + quote(destination, safe="") if settings.keycloak_enabled else "/login",
             status_code=303,
         )
     renderer_available = request.app.state.renderer.available()
@@ -616,3 +619,27 @@ def notepreso_session_check(request: Request):
 # Independent translator: shared sign-in and authoritative wallet.
 from app.api.translation_routes import router as translation_router
 app.include_router(translation_router)
+
+
+@app.get("/ppt-fixer", response_class=HTMLResponse)
+@app.get("/deck-update", response_class=HTMLResponse)
+def deck_tool_page(request: Request):
+    if settings.auth_enabled and request_identity(request) is None:
+        target = quote(request.url.path, safe="")
+        login = "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
+        return RedirectResponse(login, status_code=303)
+    fixer = request.url.path == "/ppt-fixer"
+    return templates.TemplateResponse(
+        request=request,
+        name="deck_tool.html",
+        context={
+            "tool": "fix" if fixer else "update",
+            "title": "PPT Fixer" if fixer else "Deck Update",
+            "action": "Apply" if fixer else "Update deck",
+            "example": (
+                "Use Aptos 28 pt and align all titles to the left."
+                if fixer else "Update the sales totals and summary using the attached spreadsheet."
+            ),
+            "upload_mb": min(settings.max_upload_mb, 30),
+        },
+    )

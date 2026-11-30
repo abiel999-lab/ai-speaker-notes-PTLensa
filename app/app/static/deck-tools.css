@@ -1,0 +1,16 @@
+.deck-tool-tabs{display:flex;gap:.5rem;margin:0 0 1rem}
+.deck-tool-tabs [aria-selected="true"]{background:#e2f0f0;color:#075568;border-color:#a7cacb}
+.deck-tool-controls{display:flex;align-items:end;gap:1rem;flex-wrap:wrap;margin-top:1rem}
+.deck-tool-controls label{display:grid;gap:.375rem}
+.deck-tool-results{padding-inline-start:1.4rem}
+.deck-tool-results:empty{display:none}
+.deck-tool-results li{padding:.75rem .25rem;border-bottom:1px solid #dce6ed}
+.deck-tool-results p{margin:.35rem 0}
+.deck-tool-results small{color:#455a70}
+.deck-tool-shell{max-width:760px;margin:2rem auto;padding:0 1rem}
+.deck-tool-field{display:grid;gap:.375rem;margin:0 0 1rem}
+.deck-tool-shell h1{font-size:1.6rem;margin:0}
+.deck-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-top:.5rem}
+.deck-comparison div{background:#f3f7f9;border-radius:.5rem;padding:.6rem;overflow-wrap:anywhere}
+.deck-comparison p{white-space:pre-wrap}
+@media(max-width:480px){.deck-comparison{grid-template-columns:1fr}}

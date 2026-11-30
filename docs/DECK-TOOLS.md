@@ -1,0 +1,16 @@
+# Deck tools
+
+Q&A Prep lives in the Speaker Notes workspace and accepts the selected PPTX or an owned existing job. The Journal result opens the same tab with the exported deck. Questions and their short answers cite the supplied slides when possible. The tab offers the shared language catalog with the deck language as the default.
+
+PPT Fixer is a Workspace item. It handles font family, point size and paragraph alignment for all text, PowerPoint title placeholders or body text, with optional slide numbers in the instruction. It displays actual changed text properties. Deck Update is a Presentation action that opens the current verified export or accepts a local PPTX. It replaces exact text in slides and table cells, or adds editable slides. An optional Excel, CSV, Word, PDF, TXT or Markdown attachment supplies source text. A request to copy it verbatim adds the extracted text to appendix slides. Source charts, images, PDF page layout and Excel formulas are outside the editable content scope. Excel extraction reads cached worksheet values.
+
+The two editors return an editable PPTX and a text comparison in the same response. They intentionally use no renderer or third-party file conversion service. The original package is never written to. Some theme-derived formatting is described as Theme in the comparison. Users should review the result in PowerPoint before presenting.
+
+## Runtime and rollout
+
+- Reuses first-party session, CSRF, origin checks, job ownership and the monthly Chat allowance. A successful request consumes one Chat message. Validation and provider failures release the allowance.
+- Uses the existing Chat provider and model. Two short provider attempts can handle a transient error or invalid JSON. Responses are schema-checked, restricted to known edit types and applied locally. The AI is given no tools. Application logs omit deck text and model responses.
+- Uploads have a compressed size ceiling of 30 MB, with the lower deployment limit taking precedence. The expanded PPTX guard is 150 MB. Attachments are capped at 10 MB and updated downloads at 40 MB. One operation runs per Speaker Notes process. The app creates a temporary input directory for each upload and removes it after processing. Edited outputs are returned in memory and are not kept as server jobs. Reverse proxies can still buffer request/response traffic according to their configuration.
+- The Presentation handoff uses the existing authenticated export URL or the existing Journal result blob. A user-initiated browser action sends the file to the verified NotePreso origin. If transfer is unavailable or exceeds the limit, the upload form is still available.
+- Roll out the Speaker Notes app first, then the suite scripts and the two Presentation runtime assets. Check out the matching files from one commit. The newest Presentation TypeScript is unavailable in this repo, so the Journal change is confined to the readable result-actions component in the deployed snapshot.
+- Run CI and test a small real request in staging for each feature with the configured model. Verify session transfer across hostnames, no-store headers, and a download opened in PowerPoint. Check free disk, inode usage, Docker layers and rollback space before considering a production build. No Docker cleanup or pruning is required by these changes.

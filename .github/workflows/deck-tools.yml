@@ -1,0 +1,39 @@
+name: Deck tools
+
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'deploy/current/suite-*.js'
+      - 'presentation/runtime-app/dist/**'
+      - '.github/workflows/deck-tools.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: API and editable PowerPoint tests
+        working-directory: app
+        run: |
+          python -m pip install --no-cache-dir '.[dev]'
+          python -m pytest
+      - name: Browser scripts syntax
+        run: |
+          node --check app/app/static/app.js
+          node --check app/app/static/preflight.js
+          node --check app/app/static/qa-prep.js
+          node --check app/app/static/deck-editor.js
+          node --check app/app/static/deck-handoff.js
+          node --check deploy/current/suite-notes.js
+          node --check deploy/current/suite-presentation.js
+          node --check deploy/current/suite-translation.js
+          node --input-type=module --check < presentation/runtime-app/dist/assets/notepreso-workspace-import-recovery.js
