@@ -66,21 +66,25 @@
       await wait(1250);
     }
   }
-  async function start(kind, body, headers, onStatus, scope) {
+  async function start(kind, body, headers, onStatus, scope, {uploadProgress, onAccepted} = {}) {
     const id = crypto.randomUUID();
     remember(kind, id, scope);
     onStatus('Sending your request…');
     let response;
     try {
-      response = await fetch(path(kind, id), {
-        method:'POST', body, headers, signal:AbortSignal.timeout(120000),
-      });
+      const options = {method:'POST', body, headers, signal:AbortSignal.timeout(120000)};
+      response = uploadProgress && window.NotePresoUpload
+        ? await window.NotePresoUpload.request(path(kind, id), options, uploadProgress)
+        : await fetch(path(kind, id), options);
     } catch { /* The server can accept a submission even if its response never arrives. */ }
     if (response && !response.ok && response.status !== 409 && response.status < 500) {
       forget(kind, id, scope);
       throw new Error(await readError(response, 'The job could not start.'));
     }
-    if (response?.ok) markAccepted(kind, id, scope);
+    if (response?.ok) {
+      markAccepted(kind, id, scope);
+      onAccepted?.();
+    }
     return poll(kind, id, onStatus, {scope});
   }
   window.NotePresoDeckJobs = {get, start, poll, path};

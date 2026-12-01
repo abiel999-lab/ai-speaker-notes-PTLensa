@@ -11,10 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from threading import BoundedSemaphore
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
@@ -350,8 +351,7 @@ def start_task(
             raise HTTPException(422, "Choose a formatting change or enter an instruction.")
     if kind == "update" and not instruction:
         raise HTTPException(422, "Describe the update you want.")
-    if job_id is not None:
-        _owned_job(request, str(job_id))
+    source_job = _owned_job(request, str(job_id)) if job_id is not None else None
     if not _slots.acquire(blocking=False):
         raise HTTPException(429, "Another deck job is processing. Try again shortly.")
     created = False
@@ -373,7 +373,7 @@ def start_task(
             (path / "attachment").write_bytes(data)
         record = {
             "id": str(task_id), "kind": kind, "status": "processing",
-            "filename": Path(file.filename or "presentation.pptx").name if file else "Saved presentation",
+            "filename": Path(file.filename or "presentation.pptx").name if file else source_job.original_filename,
             "updated": time.time(),
         }
         if kind == "qa":
@@ -403,6 +403,14 @@ def owned_task(request: Request, kind: Tool, task_id: UUID):
     return path, record
 
 
+@router.get("/qa/jobs")
+def recent_qa_tasks(request: Request, offset: int = Query(0, ge=0)):
+    tool_origin(request, "qa")
+    owner = _require_api_access(request).owner_key
+    jobs, has_more = deck_tasks.recent_qa(request.app.state.settings.storage_dir, owner, offset=offset, limit=25)
+    return JSONResponse({"jobs": jobs, "has_more": has_more}, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/{kind}/jobs/{task_id}")
 def task_status(request: Request, kind: Tool, task_id: UUID):
     return owned_task(request, kind, task_id)[1]
@@ -411,6 +419,21 @@ def task_status(request: Request, kind: Tool, task_id: UUID):
 @router.get("/{kind}/jobs/{task_id}/download")
 def task_download(request: Request, kind: Tool, task_id: UUID):
     path, record = owned_task(request, kind, task_id)
+    if kind == "qa":
+        if record["status"] != "completed" or not record.get("questions"):
+            raise HTTPException(404, "The Q&A result is not ready.")
+        filename = Path(record["filename"]).stem + "-qa.txt"
+        lines = ["NotePreso Q&A Prep", record["filename"]]
+        if record.get("model"):
+            lines.append("Model: " + record["model"])
+        for index, item in enumerate(record["questions"], 1):
+            lines.extend(("", f"{index}. {item['question']}", item["answer"]))
+            if item["slides"]:
+                lines.append("Slides: " + ", ".join(map(str, item["slides"])))
+        return PlainTextResponse("\n".join(lines) + "\n", headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="questions.txt"; filename*=UTF-8\'\'' + quote(filename, safe=""),
+        })
     output = path / "result.pptx"
     if record["status"] != "completed" or not output.is_file():
         raise HTTPException(404, "The result is not available.")

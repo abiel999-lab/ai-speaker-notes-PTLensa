@@ -86,6 +86,12 @@
 
 #drop-zone[hidden],#drop-zone [hidden],#qa-source[hidden],#qa-intro[hidden],#notes-step-badge[hidden]{display:none!important}
 #qa-review{margin-top:20px}
+.qa-progress{display:block;width:100%;height:14px;margin-top:8px;accent-color:#087581}
+.qa-review-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#qa-progress[hidden],#qa-history[hidden],#qa-history-more[hidden],#history-list[hidden]{display:none!important}
+#qa-history-more{display:block;margin:14px auto 0}
+#qa-history{scroll-margin-top:90px}
+#qa-history .history-actions{flex-wrap:wrap}
 #qa-review h3{margin:0;font-size:1.05rem}
 #qa-review h3:focus,#deck-workspace-title:focus,#comparison-title:focus{outline:none}
 

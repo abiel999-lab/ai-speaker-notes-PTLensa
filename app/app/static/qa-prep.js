@@ -23,13 +23,94 @@
   const jobs = window.NotePresoDeckJobs;
   const generate = document.querySelector('#qa-generate');
   const status = document.querySelector('#qa-status');
+  const progress = document.querySelector('#qa-progress');
+  const download = document.querySelector('#qa-download');
   const results = document.querySelector('#qa-results');
+  const notesHistory = document.querySelector('#history-list');
+  const historyPane = document.querySelector('#qa-history');
+  const historyList = document.querySelector('#qa-history-list');
+  const historyStatus = document.querySelector('#qa-history-status');
+  const more = document.querySelector('#qa-history-more');
   const tabs = [...document.querySelectorAll('[data-prep-tab]')];
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   let sourceJob = null;
   let transferredFile = null;
   let manualFile = false;
   let pending = false;
+  let historyVersion = 0;
+  let historyOffset = 0;
+
+  function modelOption(id) {
+    return [...model.options].find(option => option.value === id);
+  }
+
+  function resultLink(id) { return jobs.path('qa', id) + '/download'; }
+
+  function rememberView(id) {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('qa_job', id);
+    else url.searchParams.delete('qa_job');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }
+
+  function historyRow(job) {
+    const row = document.createElement('article');
+    row.className = 'history-item';
+    const summary = document.createElement('div');
+    const filename = document.createElement('strong');
+    filename.textContent = job.filename;
+    const metadata = document.createElement('small');
+    const state = {completed:'Completed',processing:'Processing',failed:'Failed'}[job.status] || job.status;
+    metadata.textContent = [state, new Date(job.updated * 1000).toLocaleString(), modelOption(job.model)?.textContent].filter(Boolean).join(' · ');
+    summary.append(filename, metadata);
+    const actions = document.createElement('div');
+    actions.className = 'history-actions';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'secondary';
+    open.textContent = job.status === 'processing' ? 'Track job' : job.status === 'failed' ? 'View error' : 'Open Q&A';
+    open.addEventListener('click', () => {
+      if (pending) return;
+      rememberView(job.id);
+      void run(onStatus => jobs.poll('qa', job.id, onStatus, {missingLimit:1}));
+    });
+    actions.append(open);
+    if (job.status === 'completed') {
+      const link = document.createElement('a');
+      link.className = 'btn secondary';
+      link.href = resultLink(job.id);
+      link.textContent = 'Download TXT';
+      actions.append(link);
+    }
+    row.append(summary, actions);
+    return row;
+  }
+
+  async function loadHistory(append = false) {
+    const version = ++historyVersion;
+    const offset = append ? historyOffset : 0;
+    more.disabled = true;
+    if (!historyList.childElementCount) historyStatus.textContent = 'Loading Q&A jobs…';
+    try {
+      const response = await fetch('/api/v1/deck-tools/qa/jobs?offset=' + offset, {cache:'no-store', signal:AbortSignal.timeout(12000)});
+      if (!response.ok) throw Error();
+      const page = await response.json();
+      if (version !== historyVersion) return;
+      const rows = page.jobs.filter(job => uuid.test(job.id)).map(historyRow);
+      if (append) historyList.append(...rows);
+      else historyList.replaceChildren(...rows);
+      historyOffset = offset + page.jobs.length;
+      historyStatus.textContent = historyOffset ? '' : 'No Q&A jobs yet.';
+      more.hidden = !page.has_more;
+    } catch {
+      if (version !== historyVersion) return;
+      historyStatus.textContent = 'Could not load Q&A jobs. Switch tabs or refresh to try again.';
+    } finally {
+      if (version === historyVersion) more.disabled = false;
+    }
+  }
+
+  more.addEventListener('click', () => void loadHistory(true));
 
   function show(message, state) {
     status.textContent = message;
@@ -58,6 +139,9 @@
     notes.hidden = !panel.hidden;
     notesLimit.hidden = !panel.hidden;
     qaLimit.hidden = panel.hidden;
+    historyPane.hidden = panel.hidden;
+    notesHistory.hidden = !panel.hidden;
+    if (!panel.hidden) void loadHistory();
     syncSource();
     const url = new URL(location.href);
     if (!panel.hidden) url.searchParams.set('tool', 'qa');
@@ -67,6 +151,7 @@
 
   function reset() {
     review.hidden = true;
+    download.removeAttribute('href');
     results.replaceChildren();
     show('');
   }
@@ -108,7 +193,7 @@
     file.click();
   });
 
-  document.querySelector('#history-list').addEventListener('click', event => {
+  notesHistory.addEventListener('click', event => {
     const selected = event.target.closest('[data-qa-job]');
     if (!selected || !uuid.test(selected.dataset.qaJob)) return;
     activate(panel.id);
@@ -141,13 +226,20 @@
     body.set('count', count.value);
     body.set('model', model.value);
     if (focus.value.trim()) body.set('focus', focus.value.trim());
+    rememberView(null);
     await run(async onStatus => {
       onStatus('Checking your session…');
       const account = await authState();
       if (account.auth_enabled && !account.authenticated) {
         throw new Error('Your session expired. Sign in again and retry.');
       }
-      return jobs.start('qa', body, apiHeaders({'X-Requested-With':'fetch'}), onStatus);
+      return jobs.start('qa', body, apiHeaders({'X-Requested-With':'fetch'}), onStatus, undefined, {
+        uploadProgress: update => {
+          onStatus(window.NotePresoUpload.describe(update, 'Upload complete. Waiting for the server to accept the job…'));
+          if (update.percent != null) progress.value = update.percent;
+        },
+        onAccepted: () => void loadHistory(),
+      });
     });
   });
 
@@ -155,11 +247,15 @@
     pending = true;
     const controls = [file, language, audience, count, model, focus, generate, changeSource].filter(control => !control.disabled);
     controls.forEach(control => { control.disabled = true; });
-    panel.setAttribute('aria-busy', 'true');
     reset();
+    progress.removeAttribute('value');
+    progress.hidden = false;
     show('Checking your job…', 'working');
     try {
-      const job = await operation(message => show(message, 'working'));
+      const job = await operation(message => {
+        progress.removeAttribute('value');
+        show(message, 'working');
+      });
       const fragment = document.createDocumentFragment();
       for (const item of job.questions) {
         const row = document.createElement('li');
@@ -177,19 +273,21 @@
         fragment.append(row);
       }
       results.replaceChildren(fragment);
+      download.href = resultLink(job.id);
       review.hidden = false;
-      const modelOption = [...model.options].find(option => option.value === job.model);
-      if (modelOption) model.value = modelOption.value;
+      const usedModel = modelOption(job.model);
+      if (usedModel) model.value = usedModel.value;
       const ready = job.questions.length + (job.questions.length === 1 ? ' practice question ready.' : ' practice questions ready.');
-      show(modelOption ? ready + ' Model: ' + modelOption.textContent : ready, 'success');
+      show(usedModel ? ready + ' Model: ' + usedModel.textContent : ready, 'success');
       if (!panel.hidden) heading.focus();
       window.loadAccountPlan?.();
     } catch (error) {
       show(error.message, 'error');
     } finally {
       pending = false;
+      progress.hidden = true;
       controls.forEach(control => { control.disabled = false; });
-      panel.removeAttribute('aria-busy');
+      if (!panel.hidden) void loadHistory();
     }
   }
 
@@ -200,6 +298,7 @@
     if (!panel.hidden && !generate.disabled) generate.click();
   }, true);
   activate(new URLSearchParams(location.search).get('tool') === 'qa' ? panel.id : notes.id);
-  const existing = jobs.get('qa');
-  if (!panel.hidden && existing) void run(onStatus => jobs.poll('qa', existing, onStatus));
+  const requested = new URLSearchParams(location.search).get('qa_job') || '';
+  const resumeId = uuid.test(requested) ? requested : jobs.get('qa');
+  if (!panel.hidden && resumeId) void run(onStatus => jobs.poll('qa', resumeId, onStatus, uuid.test(requested) ? {missingLimit:1} : {}));
 })();

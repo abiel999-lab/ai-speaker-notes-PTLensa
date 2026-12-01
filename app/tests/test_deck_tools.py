@@ -258,12 +258,21 @@ def test_qa_job_polls_processing_and_applies_options_once(service, presentation,
         assert client.post(url, files=files_for(presentation), data=data, headers=headers).status_code == 202
         assert entered.wait(2)
         assert client.get(url).json()["status"] == "processing"
+        assert client.get(url + "/download").status_code == 404
         assert client.post(url, files=files_for(presentation), data=data, headers=headers).status_code == 202
     finally:
         release.set()
     result = wait_for_job(client, url)
     assert result["questions"][0]["answer"] == "12 units."
     assert result["model"] == model.calls[0]["model"] == (selected_model or "gpt-6-luna")
+    history = client.get("/api/v1/deck-tools/qa/jobs").json()
+    assert history["jobs"][0]["id"] == result["id"]
+    assert history["jobs"][0]["model"] == result["model"]
+    assert "questions" not in history["jobs"][0]
+    download = client.get(url + "/download")
+    assert download.status_code == 200 and download.headers["content-type"].startswith("text/plain")
+    assert 'filename*=UTF-8\'\'report-qa.txt' in download.headers["content-disposition"]
+    assert "1. How many?\n12 units.\nSlides: 1" in download.text
     assert len(model.calls) == quota.used == 1
     sent = json.loads(model.calls[0]["input"].split("\n", 1)[1])
     assert (sent["audience"], sent["question_count"], sent["focus"]) == ("executive", 3, "Sales")
@@ -275,6 +284,31 @@ def test_qa_rejects_an_unknown_model_without_ai_usage(service, presentation):
         response = client.post(path, files=files_for(presentation), data={"model": "unknown"}, headers=headers)
         assert response.status_code == 422
     assert not model.calls and quota.used == 0
+
+
+def test_qa_history_and_download_stay_private_and_outlive_edit_jobs(service):
+    import os
+    import time
+    from app.services import deck_tasks
+
+    client, _, app, _, _ = service
+    storage = app.state.settings.storage_dir
+    job_id = str(uuid4())
+    path = deck_tasks.task_path(storage, "alice", job_id)
+    path.mkdir(parents=True)
+    old = time.time() - deck_tasks.TTL - 5
+    deck_tasks.save(path, {"id": job_id, "kind": "qa", "filename": "Č report.pptx", "status": "completed",
+                           "updated": old,
+                           "questions": [{"question": "Qué?", "answer": "Sí.", "slides": [2]}]})
+    os.utime(path, (old, old))
+    assert deck_tasks.available(path)
+    url = "/api/v1/deck-tools/qa/jobs/" + job_id
+    assert client.get(url + "/download").text.endswith("Qué?\nSí.\nSlides: 2\n")
+    bob, _ = app.state.session_manager.issue("bob", terms_version=app.state.settings.terms_version)
+    with TestClient(app, cookies={COOKIE_NAME: bob}) as other:
+        assert other.get("/api/v1/deck-tools/qa/jobs").json() == {"jobs": [], "has_more": False}
+        assert other.get(url).status_code == 404
+        assert other.get(url + "/download").status_code == 404
 
 
 def test_update_job_reopens_result_after_completion(service, presentation):

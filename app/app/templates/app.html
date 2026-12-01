@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/preview-limit.css?v=phase03-1">
 <link rel="stylesheet" href="/static/credit-wallet.css?v=ai-credits-1">
 <link rel="stylesheet" href="/static/start-workflow.css?v=readability-20261119"><link rel="stylesheet" href="/static/notes-preview.css?v=1"><link rel="stylesheet" href="/static/preflight.css?v=1"><link rel="stylesheet" href="/static/readability-audit.css?v=1"><link rel="stylesheet" href="/static/audit-type.css?v=1"><link rel="stylesheet" href="/static/mobile-targets.css?v=1"><link rel="stylesheet" href="/static/nora-support.css?v=2">
-<link rel="stylesheet" href="/static/deck-tools.css?v=qa-model-1">
+<link rel="stylesheet" href="/static/deck-tools.css?v=qa-history-1">
 </head>
 <body data-page="dashboard">
 <header class="topbar">
@@ -174,11 +174,18 @@
             <label><span>Answer language</span><select id="qa-language"><option value="" selected>Follow deck language</option>{% include "speaker_note_languages.html" %}</select></label>
             <label class="qa-focus"><span>Focus <small>Optional</small></span><input id="qa-focus" type="text" maxlength="240" placeholder="e.g. assumptions behind the forecast"></label>
           </div>
-          <div class="qa-actions"><button type="button" id="qa-generate" class="primary">Generate Q&amp;A</button></div>
+          <div class="qa-actions">
+            <button type="button" id="qa-generate" class="primary">Generate Q&amp;A</button>
+            <a class="btn secondary" href="#qa-history">Recent Q&amp;A jobs</a>
+          </div>
           <p class="help">Uses one AI chat message on success.</p>
           <p id="qa-status" class="deck-status" role="status" hidden></p>
+          <progress id="qa-progress" class="qa-progress" max="100" aria-label="Q&A job progress" aria-describedby="qa-status" hidden></progress>
           <section id="qa-review" aria-labelledby="qa-review-title" hidden>
-            <h3 id="qa-review-title" tabindex="-1">Practice questions</h3>
+            <div class="qa-review-heading">
+              <h3 id="qa-review-title" tabindex="-1">Practice questions</h3>
+              <a id="qa-download" class="btn secondary">Download Q&amp;A (TXT)</a>
+            </div>
             <ol id="qa-results" class="qa-results"></ol>
           </section>
         </div>
@@ -197,7 +204,16 @@
     </div>
   </section>
 
-  <section class="content-card history"><div class="section-title"><h3 data-i18n="recentJobs">Recent Jobs</h3><a class="btn ghost" href="/chat" data-i18n="openChat">Open AI Chat</a></div><div id="history-list" class="history-list"><p class="help" data-i18n="noJobs">No jobs yet</p></div></section>
+  <section class="content-card history">
+    <div class="section-title"><h3 data-i18n="recentJobs">Recent Jobs</h3><a class="btn ghost" href="/chat" data-i18n="openChat">Open AI Chat</a></div>
+    <div id="history-list" class="history-list"><p class="help" data-i18n="noJobs">No jobs yet</p></div>
+    <div id="qa-history" hidden>
+      <p class="help">Q&amp;A Prep jobs are available for up to 30 days.</p>
+      <p id="qa-history-status" class="help" role="status"></p>
+      <div id="qa-history-list" class="history-list"></div>
+      <button id="qa-history-more" type="button" class="secondary" hidden>Load more Q&amp;A jobs</button>
+    </div>
+  </section>
 </main>
 
 <footer class="footer"><div class="footer-inner"><span>NotePreso &middot; <span data-i18n="humanReviewRequired">Human review required</span></span><span><a href="/how-to" data-i18n="howTo">Guide</a> &middot; <a href="/legal">Terms & Privacy</a> &middot; <a href="/support#refund">Refund</a></span></div></footer>
@@ -208,8 +224,8 @@
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>
 <script src="/static/app.js?v=resume-2" defer></script>
 <script src="/static/deck-handoff.js?v=1" defer></script>
-<script src="/static/deck-jobs.js?v=1" defer></script>
-<script src="/static/qa-prep.js?v=qa-model-1" defer></script>
+<script src="/static/deck-jobs.js?v=qa-history-1" defer></script>
+<script src="/static/qa-prep.js?v=qa-history-1" defer></script>
 <script src="/static/notes-draft.js?v=settings-only-1" defer></script>
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>

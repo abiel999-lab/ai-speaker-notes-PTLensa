@@ -330,6 +330,9 @@ def workspace(request: Request):
     identity = request_identity(request)
     if settings.auth_enabled and identity is None:
         destination = "/app?tool=qa" if request.query_params.get("tool") == "qa" else "/app"
+        qa_job = request.query_params.get("qa_job", "")
+        if destination == "/app?tool=qa" and HANDOFF.fullmatch(qa_job):
+            destination += "&qa_job=" + qa_job
         return RedirectResponse(
             "/auth/login?return_to=" + quote(destination, safe="") if settings.keycloak_enabled else "/login",
             status_code=303,
