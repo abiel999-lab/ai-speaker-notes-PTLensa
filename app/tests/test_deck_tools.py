@@ -237,7 +237,8 @@ def test_fix_job_resumes_and_downloads_without_ai_or_reupload(service, presentat
     assert other.get(url + "/download").status_code == 404
 
 
-def test_qa_job_polls_processing_and_applies_options_once(service, presentation):
+@pytest.mark.parametrize("selected_model", [None, "gpt-6-luna", "gpt-6.1-terra"])
+def test_qa_job_polls_processing_and_applies_options_once(service, presentation, selected_model):
     client, headers, _, model, quota = service
     entered, release = Event(), Event()
     original = model.create
@@ -251,6 +252,8 @@ def test_qa_job_polls_processing_and_applies_options_once(service, presentation)
     model.answers = [{"items": [{"question": "How many?", "answer": "12 units.", "slides": [1]}]}]
     url = "/api/v1/deck-tools/qa/jobs/" + str(uuid4())
     data = {"audience": "executive", "count": "3", "focus": "Sales", "language": "English"}
+    if selected_model:
+        data["model"] = selected_model
     try:
         assert client.post(url, files=files_for(presentation), data=data, headers=headers).status_code == 202
         assert entered.wait(2)
@@ -260,9 +263,18 @@ def test_qa_job_polls_processing_and_applies_options_once(service, presentation)
         release.set()
     result = wait_for_job(client, url)
     assert result["questions"][0]["answer"] == "12 units."
+    assert result["model"] == model.calls[0]["model"] == (selected_model or "gpt-6-luna")
     assert len(model.calls) == quota.used == 1
     sent = json.loads(model.calls[0]["input"].split("\n", 1)[1])
     assert (sent["audience"], sent["question_count"], sent["focus"]) == ("executive", 3, "Sales")
+
+
+def test_qa_rejects_an_unknown_model_without_ai_usage(service, presentation):
+    client, headers, _, model, quota = service
+    for path in ("/api/v1/deck-tools/qa", "/api/v1/deck-tools/qa/jobs/" + str(uuid4())):
+        response = client.post(path, files=files_for(presentation), data={"model": "unknown"}, headers=headers)
+        assert response.status_code == 422
+    assert not model.calls and quota.used == 0
 
 
 def test_update_job_reopens_result_after_completion(service, presentation):

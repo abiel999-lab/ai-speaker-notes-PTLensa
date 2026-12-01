@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/preview-limit.css?v=phase03-1">
 <link rel="stylesheet" href="/static/credit-wallet.css?v=ai-credits-1">
 <link rel="stylesheet" href="/static/start-workflow.css?v=readability-20261119"><link rel="stylesheet" href="/static/notes-preview.css?v=1"><link rel="stylesheet" href="/static/preflight.css?v=1"><link rel="stylesheet" href="/static/readability-audit.css?v=1"><link rel="stylesheet" href="/static/audit-type.css?v=1"><link rel="stylesheet" href="/static/mobile-targets.css?v=1"><link rel="stylesheet" href="/static/nora-support.css?v=2">
-<link rel="stylesheet" href="/static/deck-tools.css?v=jobs-1">
+<link rel="stylesheet" href="/static/deck-tools.css?v=qa-model-1">
 </head>
 <body data-page="dashboard">
 <header class="topbar">
@@ -170,6 +170,7 @@
           <div class="qa-options">
             <label><span>Audience</span><select id="qa-audience"><option value="general">General audience</option><option value="technical">Technical team</option><option value="executive">Executives</option><option value="classroom">Classroom or academic</option></select></label>
             <label><span>Questions</span><select id="qa-count"><option value="3">3 · Quick practice</option><option value="5" selected>5 · Standard</option><option value="8">8 · In depth</option></select></label>
+            <label><span>AI model</span><select id="qa-model"><option value="gpt-6-luna" selected>GPT-6 Luna</option><option value="gpt-6.1-terra">GPT-6.1 Terra</option></select></label>
             <label><span>Answer language</span><select id="qa-language"><option value="" selected>Follow deck language</option>{% include "speaker_note_languages.html" %}</select></label>
             <label class="qa-focus"><span>Focus <small>Optional</small></span><input id="qa-focus" type="text" maxlength="240" placeholder="e.g. assumptions behind the forecast"></label>
           </div>
@@ -208,7 +209,7 @@
 <script src="/static/app.js?v=resume-2" defer></script>
 <script src="/static/deck-handoff.js?v=1" defer></script>
 <script src="/static/deck-jobs.js?v=1" defer></script>
-<script src="/static/qa-prep.js?v=jobs-1" defer></script>
+<script src="/static/qa-prep.js?v=qa-model-1" defer></script>
 <script src="/static/notes-draft.js?v=settings-only-1" defer></script>
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>

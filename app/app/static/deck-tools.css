@@ -93,11 +93,12 @@
 .deck-format-options legend{font-weight:650;color:#172b4d;padding:0 5px;font-size:.93rem}
 .deck-format-options .deck-options{grid-template-columns:repeat(2,minmax(0,1fr))}
 .deck-format-options .deck-field{margin-top:9px}
-.qa-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
+.qa-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}
 .qa-options label{display:grid;gap:6px;color:#172b4d;font-size:.88rem;font-weight:650;min-width:0}
 .qa-options :is(select,input){width:100%;min-width:0;min-height:42px}
 .qa-focus{grid-column:1/-1}
 .qa-focus small{font-weight:400;color:#465c75}
+@media(max-width:880px){.qa-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){.qa-options{grid-template-columns:1fr}.qa-focus{grid-column:auto}}
 @media(max-width:420px){.deck-format-options .deck-options{grid-template-columns:1fr}}
 /* Presentation uses the same workspace hierarchy for creating and revising a deck. */

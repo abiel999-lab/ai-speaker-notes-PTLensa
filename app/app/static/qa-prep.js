@@ -18,6 +18,7 @@
   const language = document.querySelector('#qa-language');
   const audience = document.querySelector('#qa-audience');
   const count = document.querySelector('#qa-count');
+  const model = document.querySelector('#qa-model');
   const focus = document.querySelector('#qa-focus');
   const jobs = window.NotePresoDeckJobs;
   const generate = document.querySelector('#qa-generate');
@@ -97,7 +98,7 @@
     activate(panel.id);
     if (document.hasFocus()) generate.focus();
   });
-  for (const option of [audience, count, language, focus]) option.addEventListener('change', reset);
+  for (const option of [audience, count, language, model, focus]) option.addEventListener('change', reset);
   changeSource.addEventListener('click', () => {
     sourceJob = null;
     transferredFile = null;
@@ -138,6 +139,7 @@
     if (language.value) body.set('language', language.value);
     body.set('audience', audience.value);
     body.set('count', count.value);
+    body.set('model', model.value);
     if (focus.value.trim()) body.set('focus', focus.value.trim());
     await run(async onStatus => {
       onStatus('Checking your session…');
@@ -151,7 +153,7 @@
 
   async function run(operation) {
     pending = true;
-    const controls = [file, language, audience, count, focus, generate, changeSource].filter(control => !control.disabled);
+    const controls = [file, language, audience, count, model, focus, generate, changeSource].filter(control => !control.disabled);
     controls.forEach(control => { control.disabled = true; });
     panel.setAttribute('aria-busy', 'true');
     reset();
@@ -176,7 +178,10 @@
       }
       results.replaceChildren(fragment);
       review.hidden = false;
-      show(job.questions.length + (job.questions.length === 1 ? ' practice question ready.' : ' practice questions ready.'), 'success');
+      const modelOption = [...model.options].find(option => option.value === job.model);
+      if (modelOption) model.value = modelOption.value;
+      const ready = job.questions.length + (job.questions.length === 1 ? ' practice question ready.' : ' practice questions ready.');
+      show(modelOption ? ready + ' Model: ' + modelOption.textContent : ready, 'success');
       if (!panel.hidden) heading.focus();
       window.loadAccountPlan?.();
     } catch (error) {

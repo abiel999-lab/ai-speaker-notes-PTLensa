@@ -21,7 +21,7 @@ from app.api.routes import _owned_job, _reject_cross_site_browser_request, _requ
 from app.api.suite_routes import FIXER, PRESENTATION, host_product
 from app.core.entitlements import PlanLimitError
 from app.core.security import UploadValidationError, validate_pptx_package
-from app.domain.models import Language, PresentationDeck
+from app.domain.models import Language, OpenAIModel, PresentationDeck
 from app.services.chat import JobChatService
 from app.services.deck_ai import DeckAIError
 from app.services import deck_tasks
@@ -34,6 +34,7 @@ from app.services.update_attachment import attachment_text
 
 router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
+QAModel = Literal[OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra]
 
 # One deck-tool operation per app process to bound peak memory and temporary files.
 _slots = BoundedSemaphore(1)
@@ -152,8 +153,9 @@ def qa(
     file: UploadFile | None = File(None),
     job_id: UUID | None = Form(None),
     language: Language | None = Form(None),
+    model: QAModel | None = Form(None),
 ):
-    owner, client, model = access(request, "qa")
+    owner, client, default_model = access(request, "qa")
     if (file is None) == (job_id is None):
         raise HTTPException(422, "Select one PowerPoint to prepare questions.")
     with deck_slot():
@@ -163,7 +165,7 @@ def qa(
             with uploaded_pptx(request, file) as path:
                 context = qa_context(request, path)
         with ai_usage(request, owner):
-            return prepare_questions(client, model, context, language)
+            return prepare_questions(client, model or default_model, context, language)
 
 
 def edited_response(result: EditedDeck) -> StreamingResponse:
@@ -259,7 +261,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
             context = qa_context(request, path_to_deck, source_id)
             with ai_usage(request, owner):
                 result = prepare_questions(
-                    service.client, service.settings.openai_chat_model, context, options["language"],
+                    service.client, record.get("model") or service.settings.openai_chat_model, context, options["language"],
                     audience=options["audience"], count=options["count"], focus=options["focus"],
                 )
             record["questions"] = result.model_dump()["items"]
@@ -312,6 +314,7 @@ def start_task(
     attachment: UploadFile | None = File(None),
     audience: Literal["general", "technical", "executive", "classroom"] = Form("general"),
     count: int = Form(5, ge=3, le=8), focus: str = Form("", max_length=240),
+    model: QAModel | None = Form(None),
     scope: Literal["all", "titles", "body"] = Form("all"),
     slides: str = Form("", max_length=120), font: str | None = Form(None),
     size: float | None = Form(None),
@@ -330,6 +333,8 @@ def start_task(
         raise HTTPException(422, "Choose one PowerPoint to continue.")
     if attachment and kind != "update":
         raise HTTPException(422, "Attachments are supported in Deck Update.")
+    if model and kind != "qa":
+        raise HTTPException(422, "Model selection is supported in Q&A Prep.")
     instruction = instruction.strip()
     formatting = None
     if kind == "fix":
@@ -371,6 +376,8 @@ def start_task(
             "filename": Path(file.filename or "presentation.pptx").name if file else "Saved presentation",
             "updated": time.time(),
         }
+        if kind == "qa":
+            record["model"] = model or request.app.state.settings.openai_chat_model
         deck_tasks.save(path, record)
         options = dict(
             job_id=job_id, instruction=instruction, language=language, formatting=formatting,
