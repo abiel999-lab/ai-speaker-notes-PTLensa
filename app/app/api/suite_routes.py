@@ -56,15 +56,19 @@ def legacy_product_redirect(request: Request, product: str) -> RedirectResponse 
 
 
 @router.get("/auth/suite/start")
-def start(request: Request, page: str = "", handoff: str = "", draft: str = ""):
+def start(request: Request, page: str = "", handoff: str = "", draft: str = "", update_job: str = ""):
     product = host_product(request)
     if not product:
         raise HTTPException(404)
     state = secrets.token_urlsafe(32)
     destination = "/how-to" if page == "guide" else WORKSPACES[product]
     if product == "updater" and page != "guide":
-        if UPDATE_DRAFT.fullmatch(draft):
+        if page == "projects":
+            destination = "/app"
+        elif UPDATE_DRAFT.fullmatch(draft):
             destination = update_draft_path(draft)
+            if HANDOFF.fullmatch(update_job):
+                destination += "&update_job=" + update_job
         if HANDOFF.fullmatch(handoff):
             destination += "#handoff=" + handoff
     request.app.state.suite_sessions.put("flow", state, [product, destination], 600)

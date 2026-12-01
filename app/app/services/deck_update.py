@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import io
+import base64
+import logging
 import re
 from collections import defaultdict
 from itertools import chain
 
-from pptx.util import Pt
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.services.deck_ai import generate_json
 from app.services.ppt_editor import EditError, EditedDeck, open_deck, save_deck, text_frames
+from app.services.update_slide_style import add_styled_slide, background_color
+
+logger = logging.getLogger(__name__)
 
 
 class Replacement(BaseModel):
@@ -36,14 +41,32 @@ class Replacement(BaseModel):
 class AddedSlide(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=1, max_length=490)
+    text: str = Field(default="", max_length=490)
+    template_slide: int | None = Field(default=None, ge=1, le=250)
+    table: list[list[str]] | None = Field(default=None, min_length=2, max_length=7)
+    image_prompt: str | None = Field(default=None, max_length=480)
+
+    @model_validator(mode="after")
+    def validate_content(self):
+        if not self.text and not self.table:
+            raise ValueError("A slide needs text or a table.")
+        if self.table:
+            width = len(self.table[0])
+            if not 2 <= width <= 5 or any(len(row) != width for row in self.table):
+                raise ValueError("Use a rectangular table with 2–5 columns.")
+            if any(len(cell) > 64 or any(ord(char) < 32 for char in cell) for row in self.table for cell in row):
+                raise ValueError("Use short, single-line cells.")
+        return self
 
 
-class UpdatePlan(BaseModel):
+class AppendPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    replacements: list[Replacement] = Field(max_length=75)
     add_slides: list[AddedSlide] = Field(max_length=12)
     copy_attachment: bool
+
+
+class UpdatePlan(AppendPlan):
+    replacements: list[Replacement] = Field(max_length=75)
 
 
 def _context(deck) -> list[dict]:
@@ -95,20 +118,29 @@ def _replace(paragraph, operations, found, result, number):
         result.record(number, original, paragraph.text)
 
 
-def _add_slide(deck, title: str, text: str, result: EditedDeck):
-    # Explicitly position text so custom templates with no content layout still work.
-    layout = min(deck.slide_layouts, key=lambda item: len(item.placeholders))
-    slide = deck.slides.add_slide(layout)
-    for shape in list(slide.placeholders):
-        shape.element.getparent().remove(shape.element)
-    width, height = deck.slide_width, deck.slide_height
-    for top, high, value, size in ((0.065, 0.16, title, 24), (0.245, 0.65, text, 16)):
-        frame = slide.shapes.add_textbox(int(width * .075), int(height * top), int(width * .85), int(height * high)).text_frame
-        frame.word_wrap = True
-        frame.text = value
-        for paragraph in frame.paragraphs:
-            paragraph.font.size = Pt(size)
-    result.record(len(deck.slides), "", title + "\n" + text)
+def _image(client, *, model, prompt, title, palette):
+    try:
+        color = f"Use a color palette compatible with the source slide background #{palette}. " if palette else ""
+        response = client.with_options(timeout=75, max_retries=0).images.generate(
+            model=model, n=1, size="1024x1024", quality="medium",
+            output_format="jpeg", output_compression=78,
+            prompt=f"Create an editorial illustration for a presentation about {title}. "
+                   f"Art direction: {prompt}. Compose for a square side panel. "
+                   + color + "Keep text, numbers, and labels out of the artwork.",
+        )
+        encoded = response.data[0].b64_json
+        if not encoded or len(encoded) > 4 * 1024 * 1024:
+            return None
+        data = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "JPEG" or max(image.size) > 2048:
+                return None
+            image.verify()
+        return data
+    except Exception as exc:
+        logger.warning("deck_update_image_unavailable type=%s status=%s",
+                       type(exc).__name__, getattr(exc, "status_code", None))
+        return None
 
 
 def _pages(text):
@@ -123,28 +155,40 @@ def _pages(text):
         text = text[len(window):]
 
 
-def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None):
+def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None,
+                append_only=False, image_model=None, progress=lambda *_: None, charge=lambda _: None):
     deck = open_deck(path)
+    originals = list(deck.slides)
+    progress("Planning new slides from your instructions and references…")
+    task = (
+        "Append only the minimum new slides requested. If the request describes corrected information, "
+        "present it in the new slides. Existing slides must remain unchanged. "
+        if append_only else
+        "Plan exact text replacements on existing slides and/or append new slides. Copy old strings exactly, "
+        "as a single substring of a PowerPoint paragraph. Use a specific old substring for each replacement. "
+    )
     plan = generate_json(
-        client, model=model, schema=UpdatePlan,
+        client, model=model, schema=AppendPlan if append_only else UpdatePlan,
         instructions=(
-            "Plan exact text replacements on existing slides and/or append new slides based on the user's instruction. "
-            "Copy old strings exactly, as a single substring of a PowerPoint paragraph. "
-            "Do not guess unsupported edits or values. Use a specific old substring for each intended replacement. "
-            "Support replacing labels, dates, values and summaries, and appending slides with new or summarized content. "
+            task +
+            "Use only facts supported by the brief, slides, and references. "
             "Apply the requested language to new text; null means follow the deck unless the instruction specifies another. "
-            "If the user requests a verbatim copy of the whole attachment, set copy_attachment true, without "
+            "Choose template_slide as the original slide whose design best fits the content; prefer a body slide, "
+            "not a title slide. Use an editable table only for structured data. If there is a table, keep any text brief. "
+            "If visuals are enabled, use image_prompt for at most two slides where a new image helps. Describe the "
+            "subject and suitable style. Do not request images with figures or text; put that information in editable content. "
+            "If the user requests a verbatim copy of the whole attachment and it exists, set copy_attachment true, without "
             "putting that text into add_slides. Otherwise set it false. "
-            "Do not edit chart data, images, placeholders, or design. If the instruction cannot be represented, "
-            "return empty operations with copy_attachment false."
+            "If the instruction cannot be represented, return empty operations with copy_attachment false."
         ),
         data={"instruction": instruction, "output_language": language, "slides": _context(deck),
+              "visuals_enabled": bool(image_model),
               "attachment_excerpt": attachment_excerpt or (attachment[:24_000] if attachment else None),
               "attachment_truncated": bool(attachment and len(attachment) > 24_000)},
         max_output_tokens=5000,
     )
     by_slide = defaultdict(list)
-    for operation in plan.replacements:
+    for operation in getattr(plan, "replacements", []):
         if operation.slide > len(deck.slides):
             raise EditError("The requested slide is outside this PowerPoint.")
         by_slide[operation.slide].append(operation)
@@ -163,11 +207,30 @@ def update_deck(path, *, client, model, instruction, language, attachment, attac
     copies = list(_pages(attachment)) if plan.copy_attachment else []
     if len(deck.slides) + len(plan.add_slides) + len(copies) > 250:
         raise EditError("The update would exceed 250 slides. Use a shorter attachment.")
-    if attachment and len(attachment) > 24_000 and not plan.copy_attachment:
+    if attachment and len(attachment) > 24_000 and not plan.copy_attachment and not append_only:
         raise EditError("The attachment is too long for a targeted update. Upload only the sections needed.")
-    for title, text in chain(
-        ((item.title, item.text) for item in plan.add_slides),
-        ((f"Appendix {index}", page) for index, page in enumerate(copies, 1)),
-    ):
-        _add_slide(deck, title, text, result)
+    added = len(plan.add_slides) + len(copies)
+    if append_only:
+        if not added:
+            raise EditError("No new slides were planned. Describe the slides you want to add.")
+        charge(added)
+    fallback = next((slide for slide in reversed(originals) if slide.element.get("show") != "0"), originals[-1])
+    images = 0
+    for index, item in enumerate(chain(
+        plan.add_slides, (AddedSlide(title=f"Appendix {i}", text=page) for i, page in enumerate(copies, 1))
+    ), 1):
+        progress(f"Building new slide {index} of {added}…", index - 1, added + 1)
+        source = originals[item.template_slide - 1] if item.template_slide and item.template_slide <= len(originals) else fallback
+        image = None
+        if image_model and item.image_prompt and images < 2:
+            images += 1
+            progress(f"Generating an image for new slide {index}…", index - 1, added + 1)
+            image = _image(client, model=image_model, prompt=item.image_prompt, title=item.title,
+                           palette=background_color(deck, source))
+            if image is None:
+                result.warnings.append(f"Image generation was unavailable for new slide {index}. Its editable content was added.")
+        add_styled_slide(deck, source=source, title=item.title, text=item.text, table=item.table, image=image)
+        result.record(len(deck.slides), "", item.title + "\n" + item.text)
+    if append_only:
+        progress("Saving the updated PowerPoint…", added, added + 1)
     return save_deck(deck, result, max_mb=65)

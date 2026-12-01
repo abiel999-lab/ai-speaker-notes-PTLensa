@@ -5,7 +5,7 @@ import re
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from json import dumps
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from pydantic import ValidationError
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
-from app.api.suite_routes import FIXER, PRESENTATION, host_product
+from app.api.suite_routes import FIXER, PRESENTATION, UPDATE_DRAFT, host_product
 from app.core.entitlements import PlanLimitError
 from app.core.model_policy import credits_for_slides
 from app.core.security import UploadValidationError, validate_pptx_package
@@ -246,13 +246,14 @@ _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deck-tools")
 
 
 @contextmanager
-def fix_credits(request, owner, record, count):
+def deck_credits(request, owner, record, count):
     wallet = request.app.state.entitlements
-    key = "ppt-fixer:" + uuid4().hex
+    tool = {"fix": "ppt_fixer", "update": "deck_update"}[record["kind"]]
+    key = tool + ":" + uuid4().hex
     try:
         wallet.reserve_slide_credits(
             owner, credits=credits_for_slides(record["model"], count), job_id=record["id"],
-            idempotency_key=key, metadata={"tool": "ppt_fixer", "model": record["model"], "slides": count},
+            idempotency_key=key, metadata={"tool": tool, "model": record["model"], "slides": count},
         )
     except PlanLimitError as exc:
         raise HTTPException(402, str(exc)) from None
@@ -262,7 +263,7 @@ def fix_credits(request, owner, record, count):
         try:
             wallet.refund_slide_credits(owner, reservation_key=key, idempotency_key=key + ":refund")
         except Exception:
-            logger.exception("fix_credit_refund_failed task=%s", record["id"])
+            logger.exception("deck_credit_refund_failed task=%s", record["id"])
         raise
 
 
@@ -279,7 +280,7 @@ def render_fix_preview(settings, source, output, numbers):
     preview = {}
     remaining = 16 * 1024 * 1024
     for side, file in (("after", output), ("before", source)):
-        if file.suffix != ".pptx":
+        if file is None or file.suffix != ".pptx":
             continue
         try:
             with TemporaryDirectory(prefix="notepreso-fix-preview-") as directory:
@@ -295,6 +296,11 @@ def render_fix_preview(settings, source, output, numbers):
             for number, sides in sorted(preview.items()) if "after" in sides]
 
 
+def save_progress(path, record, message, done=None, total=None):
+    record.update(message=message, progress=round(100 * done / total) if total else None, updated=time.time())
+    deck_tasks.save(path, record)
+
+
 def process_fix(request, owner, path, record, options, service):
     mode = options["fix_mode"]
     source = path / options["input_name"]
@@ -302,8 +308,7 @@ def process_fix(request, owner, path, record, options, service):
     settings = request.app.state.settings
 
     def progress(message, done=None, total=None):
-        record.update(message=message, progress=round(100 * done / total) if total else None, updated=time.time())
-        deck_tasks.save(path, record)
+        save_progress(path, record, message, done, total)
 
     if mode == "repair":
         progress("Repairing the PowerPoint package…")
@@ -324,7 +329,7 @@ def process_fix(request, owner, path, record, options, service):
             if numbers[-1] > len(deck.slides):
                 raise EditError("The selected range extends past the last slide.")
             progress("Improving selected slides…", 0, len(numbers))
-            with fix_credits(request, owner, record, len(numbers)):
+            with deck_credits(request, owner, record, len(numbers)):
                 edited = improve_deck(
                     deck, client=service.client, model=record["model"], instruction=options["instruction"],
                     slides=numbers, formatting=options["formatting"],
@@ -386,18 +391,36 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
         elif kind == "fix":
             process_fix(request, owner, path, record, options, service)
         else:
+            def progress(message, done=None, total=None):
+                save_progress(path, record, message, done, total)
+
             names = options["attachment_names"]
-            sources = [(f"Reference {index + 1}: {name}\n" if len(names) > 1 else "") + attachment_text(name, (path / f"attachment-{index}").read_bytes())
-                       for index, name in enumerate(names)]
+            sources = []
+            for index, name in enumerate(names):
+                progress(f"Reading reference {index + 1} of {len(names)}…")
+                heading = f"Reference {index + 1}: {name}\n" if len(names) > 1 else ""
+                sources.append(heading + attachment_text(name, (path / f"attachment-{index}").read_bytes()))
             budget = 24_000 // max(1, len(sources))
             excerpt = "\n\n".join(source[:budget] for source in sources)
-            with ai_usage(request, owner):
+            modern = bool(record.get("model"))
+            with ExitStack() as guards:
+                if not modern:
+                    guards.enter_context(ai_usage(request, owner))
                 edited = update_deck(
-                    path_to_deck, client=service.client, model=service.settings.openai_chat_model,
+                    path_to_deck, client=service.client, model=record.get("model") or service.settings.openai_chat_model,
                     instruction=options["instruction"], language=options["language"],
                     attachment="\n\n".join(sources) or None, attachment_excerpt=excerpt or None,
+                    append_only=modern, progress=progress,
+                    image_model=service.settings.openai_deck_image_model if modern and options["generate_images"] else None,
+                    charge=lambda count: guards.enter_context(deck_credits(request, owner, record, count)),
                 )
                 save_output(edited, path / "result.pptx")
+            if modern:
+                progress("Rendering your new PowerPoint slides…")
+                numbers = sorted({item["slide"] for item in edited.changes})
+                record["preview"] = render_fix_preview(request.app.state.settings, None, path / "result.pptx", numbers[:12])
+                record["preview_total"] = edited.total_changes
+                record["warnings"] = edited.warnings
             record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
         record["status"] = "completed"
     except (HTTPException, EditError, DocumentError, DeckAIError) as exc:
@@ -432,6 +455,8 @@ def start_task(
     size: float | None = Form(None),
     alignment: Literal["left", "center", "right", "justify"] | None = Form(None),
     fix_mode: FixMode | None = Form(None),
+    draft: str = Form("", max_length=36),
+    generate_images: bool = Form(False),
 ):
     tool_origin(request, kind)
     identity = _require_api_access(request, mutate=True)
@@ -448,11 +473,13 @@ def start_task(
         raise HTTPException(422, "Attachments are supported in Deck Update.")
     if fix_mode and kind != "fix":
         raise HTTPException(422, "This mode is only available in PPT Fixer.")
-    if model and kind != "qa" and fix_mode != "improve":
-        raise HTTPException(422, "Select a model for Q&A Prep or Improve slides.")
-    if fix_mode and request.app.state.settings.auth_enabled:
+    if model and kind == "fix" and fix_mode != "improve":
+        raise HTTPException(422, "Model selection in PPT Fixer is available for Improve slides.")
+    if draft and (kind != "update" or not UPDATE_DRAFT.fullmatch(draft)):
+        raise HTTPException(422, "Invalid PowerPoint update draft.")
+    if (fix_mode or (kind == "update" and model)) and request.app.state.settings.auth_enabled:
         if request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro":
-            raise HTTPException(402, "PPT Fixer requires an active Pro subscription.")
+            raise HTTPException(402, "This feature requires an active Pro subscription.")
     instruction = instruction.strip()
     formatting = None
     selected_slides = []
@@ -510,6 +537,10 @@ def start_task(
         }
         if kind == "qa":
             record["model"] = model or request.app.state.settings.openai_chat_model
+        if kind == "update" and model:
+            record["model"] = model
+        if draft:
+            record["draft"] = draft
         if fix_mode:
             record["mode"] = fix_mode
         if fix_mode == "improve":
@@ -520,6 +551,7 @@ def start_task(
             fix_mode=fix_mode, slides=selected_slides, input_name=input_name,
             attachment_names=names,
             audience=audience, count=count, focus=focus.strip(),
+            generate_images=generate_images,
         )
         _worker.submit(finish_task, request, owner, path, record.copy(), options)
     except BaseException:
@@ -541,7 +573,7 @@ def owned_task(request: Request, kind: Tool, task_id: UUID):
 
 
 @router.get("/{kind}/jobs")
-def recent_tasks(request: Request, kind: Literal["qa", "fix"], offset: int = Query(0, ge=0)):
+def recent_tasks(request: Request, kind: Tool, offset: int = Query(0, ge=0)):
     tool_origin(request, kind)
     owner = _require_api_access(request).owner_key
     jobs, has_more = deck_tasks.recent_jobs(request.app.state.settings.storage_dir, owner, kind, offset=offset, limit=25)
@@ -553,9 +585,10 @@ def task_status(request: Request, kind: Tool, task_id: UUID):
     return JSONResponse(owned_task(request, kind, task_id)[1], headers={"Cache-Control": "private, no-store"})
 
 
-@router.get("/fix/jobs/{task_id}/preview/{side}/{slide}")
-def fix_preview(request: Request, task_id: UUID, side: Literal["before", "after"], slide: int):
-    path, record = owned_task(request, "fix", task_id)
+@router.get("/{kind}/jobs/{task_id}/preview/{side}/{slide}")
+def deck_preview(request: Request, kind: Literal["fix", "update"], task_id: UUID,
+                 side: Literal["before", "after"], slide: int):
+    path, record = owned_task(request, kind, task_id)
     image = path / f"preview-{side}-{slide}.png"
     if record["status"] != "completed" or not image.is_file():
         raise HTTPException(404, "This slide preview is unavailable.")

@@ -397,7 +397,7 @@
       if (link.nextElementSibling?.hasAttribute('data-np-deck-actions')) continue;
       const actions = document.createElement('span');
       actions.dataset.npDeckActions = '';
-      for (const [label, route] of [['Update deck', '/deck-update'], ['Q&A Prep', '/app?tool=qa']]) {
+      for (const [label, route] of [['Update PowerPoint', '/deck-update'], ['Q&A Prep', '/app?tool=qa']]) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'button';
@@ -426,7 +426,89 @@
       return file;
     }, button);
   });
-  function enhance(){scheduled=false;mountHeader();mountSkipLink();footer();mountDeckActions();}
+  function mountUpdateHistory() {
+    const heading = document.querySelector('#root .library-heading');
+    if (!heading || heading.nextElementSibling?.matches('[data-np-update-history]')) return;
+    const region = document.createElement('section');
+    region.dataset.npUpdateHistory = '';
+    region.className = 'panel np-update-history';
+    if (!document.querySelector('link[data-np-update-history-css]')) {
+      const style = document.createElement('link');
+      style.rel = 'stylesheet';
+      style.href = '/static/deck-tools.css?v=update-studio-1';
+      style.dataset.npUpdateHistoryCss = '';
+      document.head.append(style);
+    }
+    const title = document.createElement('h3');
+    title.textContent = 'Recent PowerPoint updates';
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    const list = document.createElement('ul');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'button';
+    more.textContent = 'Load more updates';
+    more.hidden = true;
+    region.append(title, status, list, more);
+    heading.after(region);
+    let offset = 0, busy = false, timer;
+    function row(job) {
+      const item = document.createElement('li');
+      const info = document.createElement('div');
+      const filename = document.createElement('strong');
+      filename.textContent = job.filename;
+      const meta = document.createElement('small');
+      const state = {completed:'Ready', processing:'Processing', failed:'Failed'}[job.status];
+      meta.textContent = [state, new Date(job.updated * 1000).toLocaleString(),
+        job.artifacts_expired ? 'Download expired' : ''].filter(Boolean).join(' · ');
+      info.append(filename, meta);
+      const open = document.createElement('a');
+      open.className = 'button';
+      const url = new URL(job.draft ? '/app' : '/deck-update', location.origin);
+      if (job.draft) url.searchParams.set('draft', job.draft);
+      url.searchParams.set('update_job', job.id);
+      open.href = url.href;
+      open.textContent = {completed:'Open update', processing:'Track update', failed:'View error'}[job.status];
+      item.append(info, open);
+      return item;
+    }
+    async function refresh(append = false) {
+      if (busy || !region.isConnected) return;
+      busy = true;
+      clearTimeout(timer);
+      const start = append ? offset : 0;
+      more.disabled = true;
+      try {
+        const response = await fetch('/api/v1/deck-tools/update/jobs?offset=' + start,
+          {cache:'no-store', signal:AbortSignal.timeout(10000)});
+        if (response.status === 401) {
+          list.replaceChildren();
+          more.hidden = true;
+          const sync = document.createElement('a');
+          sync.href = '/auth/suite/start?page=projects';
+          sync.textContent = 'Sync your NotePreso account to see PowerPoint updates';
+          status.replaceChildren(sync);
+          return;
+        }
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (!append) list.replaceChildren();
+        list.append(...data.jobs.map(row));
+        offset = start + data.jobs.length;
+        more.hidden = !data.has_more;
+        status.textContent = offset ? '' : 'No PowerPoint updates yet.';
+        if (data.jobs.some(job => job.status === 'processing')) timer = setTimeout(() => void refresh(), 8000);
+      } catch {
+        status.textContent = 'Could not load PowerPoint updates. Reload to try again.';
+      } finally {
+        busy = false;
+        more.disabled = false;
+      }
+    }
+    more.addEventListener('click', () => void refresh(true));
+    void refresh();
+  }
+  function enhance(){scheduled=false;mountHeader();mountSkipLink();footer();mountDeckActions();mountUpdateHistory();}
   function schedule(){if(!scheduled){scheduled=true;requestAnimationFrame(enhance);}}
   function start(){enhance();void refreshSession();const root=document.getElementById('root');if(root)new MutationObserver(schedule).observe(root,{childList:true,subtree:true});}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();

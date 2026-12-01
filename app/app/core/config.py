@@ -181,6 +181,7 @@ class Settings(BaseSettings):
 
     # File-aware chat uses the same strong model but intentionally receives a narrow context.
     openai_chat_model: str = "gpt-6-luna"
+    openai_deck_image_model: str = "gpt-image-2.5-flare"
     openai_chat_reasoning_effort: str = "medium"
     chat_max_message_chars: int = Field(default=2000, ge=100, le=20_000)
     chat_max_turns_per_job: int = Field(default=20, ge=1, le=200)

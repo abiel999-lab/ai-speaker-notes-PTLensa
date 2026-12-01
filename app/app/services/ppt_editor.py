@@ -22,6 +22,7 @@ class EditedDeck:
     file: io.BytesIO
     changes: list[dict] = field(default_factory=list)
     total_changes: int = 0
+    warnings: list[str] = field(default_factory=list)
 
     def record(self, slide: int, before: str, after: str) -> None:
         self.total_changes += 1

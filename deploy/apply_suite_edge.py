@@ -75,7 +75,7 @@ def updater():
         client_max_body_size 105m;
         {notes_proxy(host)}
     }}
-    location ~ ^/static/(?:deck-editor\\.js|deck-jobs\\.js|deck-handoff\\.js|deck-tools\\.css|app\\.css|suite-auth\\.js|notepreso-brand-v2\\.png|notepreso-favicon-original\\.png)$ {{
+    location ~ ^/static/(?:deck-editor\\.js|deck-jobs\\.js|deck-handoff\\.js|upload-progress\\.js|deck-tools\\.css|app\\.css|suite-auth\\.js|notepreso-brand-v2\\.png|notepreso-favicon-original\\.png)$ {{
         {notes_proxy(host)}
     }}
     location = /api/v1/auth/me {{

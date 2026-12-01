@@ -52,6 +52,8 @@
     const isFix = kind === 'fix';
     const mode = form.elements.fix_mode;
     const progress = workspace.querySelector('.deck-fix-progress');
+    const uploads = workspace.querySelector('[data-update-upload]');
+    const warnings = workspace.querySelector('[data-deck-warnings]');
     const viewer = workspace.querySelector('[data-fix-viewer]');
     const slideSelect = workspace.querySelector('[data-fix-slide]');
     const before = workspace.querySelector('[data-fix-before]');
@@ -166,7 +168,8 @@
     }
 
     function saveFields() {
-      saveDraft('fields', {instruction:form.elements.instruction.value, language:form.elements.language.value});
+      saveDraft('fields', {instruction:form.elements.instruction.value, language:form.elements.language.value,
+        model:form.elements.model.value, generateImages:form.elements.generate_images.checked});
     }
 
     function setReference(next, restored = false) {
@@ -188,6 +191,7 @@
       changes.replaceChildren();
       result.hidden = true;
       empty.hidden = false;
+      warnings.hidden = true;
       if (viewer) {
         viewer.hidden = true;
         before.removeAttribute('src');
@@ -284,7 +288,7 @@
       empty.hidden = true;
       download.hidden = Boolean(job.artifacts_expired);
       result.hidden = false;
-      if (isFix) {
+      if (viewer) {
         if (job.mode === 'repair') summary.textContent = 'Recovered as a new PPTX. Review the slides before sharing.';
         if (job.artifacts_expired) summary.textContent += ' The downloadable file and previews have expired.';
         else if (job.preview?.length) {
@@ -295,10 +299,12 @@
             : 'Static previews. Open the downloaded PPTX to play animations.';
           showSlide();
           viewer.hidden = false;
-        } else if (job.mode) {
+        } else if (job.mode || job.model) {
           summary.textContent += ' Slide previews are unavailable for this file.';
         }
       }
+      warnings.textContent = (job.warnings || []).join(' ');
+      warnings.hidden = !warnings.textContent;
       show(job.artifacts_expired ? 'Saved change summary opened.' :
         (job.filename || 'Your PowerPoint') + ' is ready to review.', 'success');
       workspace.querySelector('#comparison-title').focus();
@@ -327,7 +333,7 @@
         form.removeAttribute('aria-busy');
         if (progress) {
           progress.hidden = true;
-          void loadFixHistory();
+          if (isFix) void loadFixHistory();
         }
       }
     }
@@ -341,6 +347,7 @@
         return;
       }
       const body = new FormData(form);
+      if (scope) body.set('draft', workspace.dataset.draft);
       body.set('file', selected);
       if (scope) {
         body.delete('attachment');
@@ -371,24 +378,59 @@
         }
         const headers = {'X-Requested-With':'fetch'};
         if (account.csrf_token) headers['X-CSRF-Token'] = account.csrf_token;
-        const options = isFix ? {
+        const options = {
           uploadProgress: update => onStatus(window.NotePresoUpload.describe(update, 'Upload complete. Starting your job…'), update.percent),
-          onAccepted: () => void loadFixHistory(),
-        } : undefined;
-        return jobs.start(kind, body, headers, onStatus, scope, options);
+          onAccepted: isFix ? () => void loadFixHistory() : undefined,
+        };
+        let packet = body;
+        if (uploads) {
+          const multipart = window.NotePresoUpload.multipart(body);
+          packet = multipart.body;
+          headers['Content-Type'] = multipart.contentType;
+          uploads.replaceChildren();
+          const bars = multipart.files.map(file => {
+            const row = document.createElement('li');
+            const label = document.createElement('span');
+            label.textContent = file.name;
+            const bar = document.createElement('progress');
+            bar.max = file.size;
+            bar.value = 0;
+            bar.setAttribute('aria-label', 'Upload ' + file.name);
+            const percent = document.createElement('small');
+            percent.textContent = '0%';
+            row.append(label, bar, percent);
+            uploads.append(row);
+            return {file, bar, percent};
+          });
+          uploads.hidden = false;
+          const url = new URL(location.href);
+          url.searchParams.delete('update_job');
+          history.replaceState(history.state, '', url);
+          options.uploadProgress = state => {
+            for (const {file, bar, percent} of bars) {
+              const loaded = state.phase === 'upload' ? Math.min(file.size, Math.max(0, (state.loaded || 0) - file.start)) : file.size;
+              bar.value = loaded;
+              percent.textContent = Math.floor(100 * loaded / file.size) + '%';
+            }
+            onStatus(window.NotePresoUpload.describe(state, 'Uploads complete. Starting your PowerPoint update…'), state.percent);
+          };
+        }
+        return jobs.start(kind, packet, headers, onStatus, scope, options);
       });
     });
     function resumeJob() {
-      const job = jobs.get(kind, scope);
+      const requested = isFix ? null : new URLSearchParams(location.search).get('update_job');
+      const direct = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requested || '');
+      const job = direct ? requested : jobs.get(kind, scope);
       if (job) {
         show('Checking your saved job…', 'working');
-        void work(onStatus => jobs.poll(kind, job, onStatus, {scope}));
+        void work(onStatus => jobs.poll(kind, job, onStatus, {scope, missingLimit:direct ? 1 : undefined}));
       }
     }
 
+    slideSelect?.addEventListener('change', showSlide);
     if (isFix) {
       mode.addEventListener('change', syncFixMode);
-      slideSelect.addEventListener('change', showSlide);
       historyMore.addEventListener('click', () => void loadFixHistory(true));
       syncFixMode();
       void loadFixHistory();
@@ -397,6 +439,8 @@
     if (scope) {
       form.elements.instruction.addEventListener('input', saveFields);
       form.elements.language.addEventListener('change', saveFields);
+      form.elements.model.addEventListener('change', saveFields);
+      form.elements.generate_images.addEventListener('change', saveFields);
       form.elements.attachment.addEventListener('change', () => {
         setReference([...form.elements.attachment.files]);
         if (references.length <= 5 && references.reduce((total, file) => total + file.size, 0) <= 50 * 1024 ** 2) {
@@ -418,6 +462,10 @@
           if (fields) {
             form.elements.instruction.value = fields.instruction;
             form.elements.language.value = fields.language;
+            if (fields.model && [...form.elements.model.options].some(option => option.value === fields.model)) {
+              form.elements.model.value = fields.model;
+            }
+            if (typeof fields.generateImages === 'boolean') form.elements.generate_images.checked = fields.generateImages;
           }
           if (powerpoint) setFile(powerpoint, false);
           if (attachment) setReference(attachment, true);

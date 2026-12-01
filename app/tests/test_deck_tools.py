@@ -441,3 +441,56 @@ def test_update_job_accepts_multiple_references(service, presentation):
     assert wait_for_job(client, url)["status"] == "completed"
     assert "sales,12" in model.calls[0]["input"] and "Use the November report" in model.calls[0]["input"]
     assert client.get(url + "/download").status_code == 200
+
+def test_powerpoint_update_appends_themed_slide_with_image_table_and_private_history(service, presentation, monkeypatch):
+    import base64
+    from PIL import Image
+    from pptx.dml.color import RGBColor
+
+    client, headers, app, model, quota = service
+    deck = Presentation(io.BytesIO(presentation))
+    source_slide = deck.slides[0]
+    source_slide.background.fill.solid()
+    source_slide.background.fill.fore_color.rgb = RGBColor.from_string("111827")
+    source = io.BytesIO()
+    deck.save(source)
+    original = Presentation(io.BytesIO(source.getvalue()))
+    jpeg = io.BytesIO()
+    Image.new("RGB", (12, 12), (20, 30, 45)).save(jpeg, "JPEG")
+    model.images = SimpleNamespace(generate=lambda **_: SimpleNamespace(
+        data=[SimpleNamespace(b64_json=base64.b64encode(jpeg.getvalue()).decode())]))
+    model.answers = [{"add_slides": [{"title":"November results", "text":"New results",
+                      "template_slide":1, "table":[["Metric", "Value"], ["Sales", "12"]],
+                      "image_prompt":"A navy illustration"}], "copy_attachment":False}]
+
+    def preview(settings, before, output, numbers):
+        assert before is None and numbers == [3]
+        (output.parent / "preview-after-3.png").write_bytes(b"preview")
+        return [{"slide": 3, "before": False, "after": True}]
+
+    monkeypatch.setattr("app.api.deck_tools.render_fix_preview", preview)
+    base = "/api/v1/deck-tools/update/jobs"
+    url = base + "/" + str(uuid4())
+    draft = "60122600-5388-8fb0-b4fb-09ba85f85d30"
+    data = {"instruction":"Add one visual update slide", "model":"gpt-6.1-terra",
+            "generate_images":"true", "draft":draft}
+    response = client.post(url, files=files_for(source.getvalue()), data=data, headers=headers)
+    assert response.status_code == 202, response.text
+    job = wait_for_job(client, url)
+    assert job["status"] == "completed", job
+    assert quota.used == 3 and model.calls[0]["model"] == "gpt-6.1-terra"
+    assert client.get(base).json()["jobs"][0]["draft"] == draft
+    assert client.get(url + "/preview/after/3").content == b"preview"
+    output = Presentation(io.BytesIO(client.get(url + "/download").content))
+    assert len(output.slides) == 3
+    assert output.slides[0].element.xml == original.slides[0].element.xml
+    assert output.slides[0].notes_slide.notes_text_frame.text == "Final sales were confirmed."
+    added = output.slides[2]
+    assert str(added.background.fill.fore_color.rgb) == "111827"
+    assert str(added.shapes[0].text_frame.paragraphs[0].runs[0].font.color.rgb) == "FFFFFF"
+    assert any(shape.has_table and shape.table.cell(1, 1).text == "12" for shape in added.shapes)
+    assert any(shape.shape_type == 13 for shape in added.shapes)
+    bob, _ = app.state.session_manager.issue("bob", terms_version=app.state.settings.terms_version)
+    with TestClient(app, cookies={COOKIE_NAME:bob}) as other:
+        assert not other.get(base).json()["jobs"]
+        assert other.get(url + "/preview/after/3").status_code == 404

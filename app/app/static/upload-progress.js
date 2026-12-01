@@ -18,7 +18,7 @@
       xhr.timeout = timeout;
       new Headers(headers).forEach((value,key) => xhr.setRequestHeader(key,value));
       xhr.upload.addEventListener('progress', event => {
-        if (phase === 'upload') progress({phase, percent:event.lengthComputable ? Math.min(99,Math.floor(100*event.loaded/event.total)) : null});
+        if (phase === 'upload') progress({phase, loaded:event.loaded, percent:event.lengthComputable ? Math.min(99,Math.floor(100*event.loaded/event.total)) : null});
       });
       xhr.upload.addEventListener('load', () => { phase='analysis'; progress({phase}); });
       xhr.addEventListener('load', () => {
@@ -65,5 +65,28 @@
       remove() { element.remove(); },
     };
   }
-  window.NotePresoUpload = {request, describe, indicator};
+  function multipart(form) {
+    // Serialize the multipart framing with Blobs so XHR byte counts can be mapped back to each file.
+    const boundary = 'notepreso-' + crypto.randomUUID();
+    const encoder = new TextEncoder();
+    const parts = [], files = [];
+    let offset = 0;
+    function append(part) {
+      parts.push(part);
+      offset += part instanceof Blob ? part.size : part.byteLength;
+    }
+    for (const [name, value] of form) {
+      const file = value instanceof File;
+      const filename = file ? value.name.replace(/[\u0000-\u001f\u007f"]/g, '_') : '';
+      const prefix = '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"';
+      append(encoder.encode(prefix + (file ? '; filename="' + filename + '"\r\nContent-Type: application/octet-stream' : '') + '\r\n\r\n'));
+      if (file) files.push({name:value.name, start:offset, size:value.size});
+      append(file ? value : encoder.encode(value));
+      append(encoder.encode('\r\n'));
+    }
+    append(encoder.encode('--' + boundary + '--\r\n'));
+    const contentType = 'multipart/form-data; boundary=' + boundary;
+    return {body:new Blob(parts, {type:contentType}), contentType, files};
+  }
+  window.NotePresoUpload = {request, describe, indicator, multipart};
 })();

@@ -3,14 +3,14 @@
   <div class="deck-workspace-heading">
     {% if workspace_product == 'updater' %}
       <h1 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h1>
-      <button class="deck-primary" type="submit" form="deck-editor">Update deck</button>
+      <button class="deck-primary" type="submit" form="deck-editor">Update PowerPoint</button>
     {% elif is_update %}
       <h2 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h2>
       <a class="deck-secondary deck-close" href="https://presentation.notepreso.com/app">Back to Presentation</a>
     {% else %}
       <h1 id="deck-workspace-title" tabindex="-1">PPT Fixer</h1>
     {% endif %}
-    <p>{% if is_update %}Refresh an existing deck with a new briefing, data, or source document.{% else %}Improve slide content in its existing design, format text, or recover a PowerPoint that will not open.{% endif %}</p>
+    <p>{% if is_update %}Add slides from your brief or references using the same PowerPoint theme.{% else %}Improve slide content in its existing design, format text, or recover a PowerPoint that will not open.{% endif %}</p>
   </div>
 
   <div class="deck-layout">
@@ -55,7 +55,7 @@
         </label>
         <div class="deck-examples" role="group" aria-label="Example instructions"{% if not is_update %} data-fix-examples{% endif %}>
           {% if is_update %}
-          <button type="button" class="deck-example" data-instruction="Change the reporting period to November across the deck.">Change report period</button>
+          <button type="button" class="deck-example" data-instruction="Add a slide showing the updated reporting period and summarize what changed.">Summarize a change</button>
           <button type="button" class="deck-example" data-instruction="Add a slide summarizing three key findings from the attached document.">Summarize an attachment</button>
           {% else %}
           <button type="button" class="deck-example" data-instruction="Rewrite dense paragraphs into clear, concise presentation text. Keep the facts and theme.">Clarify wording</button>
@@ -66,26 +66,34 @@
         {% if is_update %}
         <div class="deck-options">
           <label class="deck-field">
-            <span>Reference files <small>Optional</small></span>
-            <input name="attachment" type="file" multiple accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
-            {% if draft %}<small data-deck-restored-reference hidden></small>{% endif %}
-            <small>Excel, CSV, PDF, Word, TXT or Markdown · up to 5 files, 50 MB total</small>
+            <span>AI model</span>
+            <select name="model"><option value="gpt-6-luna">GPT-6 Luna · 1 credit/slide</option><option value="gpt-6.1-terra">GPT-6.1 Terra · 3 credits/slide</option></select>
           </label>
           <label class="deck-field">
             <span>Output language</span>
             <select name="language"><option value="">Follow deck language</option>{% include "speaker_note_languages.html" %}</select>
           </label>
         </div>
+        <label class="deck-image-option"><input type="checkbox" name="generate_images" value="true" checked> Generate images when useful <small>Up to 2</small></label>
+        <div class="deck-options">
+          <label class="deck-field">
+            <span>Reference files <small>Optional</small></span>
+            <input name="attachment" type="file" multiple accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
+            {% if draft %}<small data-deck-restored-reference hidden></small>{% endif %}
+            <small>Excel, CSV, PDF, Word, TXT or Markdown · up to 5 files, 50 MB total</small>
+          </label>
+        </div>
         {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Clear references</button>{% endif %}
         {% endif %}
         <div class="deck-form-actions">
-          <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}Uses one AI chat message on success. Your original stays in place.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>
+          <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}AI Credits apply to new slides only. Your original slides stay in the download.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>
           {% if workspace_product != 'updater' %}
-          <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Improve slides{% endif %}</button>
+          <button class="deck-primary" type="submit">{% if is_update %}Update PowerPoint{% else %}Improve slides{% endif %}</button>
           {% endif %}
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
-        {% if not is_update %}<progress class="deck-fix-progress" max="100" aria-label="PPT Fixer job progress" hidden></progress>{% endif %}
+        {% if is_update %}<ul class="deck-upload-progress" data-update-upload hidden aria-label="File upload progress"></ul>{% endif %}
+        <progress class="deck-fix-progress" max="100" aria-label="PowerPoint job progress" hidden></progress>
         {% if draft %}<p data-deck-draft-status class="help" role="status" hidden></p>{% endif %}
         <a class="deck-secondary" id="deck-editor-signin" href="{{ suite_login if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
       </form>
@@ -99,20 +107,19 @@
       <div class="deck-review-empty" data-deck-empty>
         <span class="deck-review-mark" aria-hidden="true"><i></i><i></i></span>
         <strong>Before and after</strong>
-        <p>{% if is_update %}Review the text updated on each slide, then download the revised deck.{% else %}Compare slide previews and download the editable PowerPoint.{% endif %}</p>
+        <p>{% if is_update %}Preview the new slides, then download the full editable PowerPoint.{% else %}Compare slide previews and download the editable PowerPoint.{% endif %}</p>
       </div>
       <div id="deck-editor-result" class="deck-review-body" hidden>
         <p class="deck-review-summary" data-deck-summary></p>
-        {% if not is_update %}
+        <p class="help" data-deck-warnings hidden></p>
         <div data-fix-viewer hidden>
           <label class="deck-field"><span>Preview slide</span><select aria-label="Preview slide" data-fix-slide></select></label>
           <div class="deck-fix-comparison">
-            <figure><figcaption>Before</figcaption><img data-fix-before alt="Original slide"><p data-fix-no-before hidden>Original preview unavailable.</p></figure>
-            <figure><figcaption>After</figcaption><img data-fix-after alt="Revised slide"></figure>
+            <figure{% if is_update %} hidden{% endif %}><figcaption>Before</figcaption><img data-fix-before alt="Original slide"><p data-fix-no-before hidden>Original preview unavailable.</p></figure>
+            <figure><figcaption>{% if is_update %}Added slide{% else %}After{% endif %}</figcaption><img data-fix-after alt="{% if is_update %}New PowerPoint slide{% else %}Revised slide{% endif %}"></figure>
           </div>
           <p class="help" data-fix-preview-caption></p>
         </div>
-        {% endif %}
         <div id="deck-changes" class="deck-change-list"></div>
       </div>
     </section>

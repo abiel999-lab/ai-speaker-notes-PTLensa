@@ -11,7 +11,7 @@ TTL = 2 * 3600
 QA_TTL = 30 * 86400
 FIX_TTL = 7 * 86400
 STALE_SECONDS = 10 * 60
-DISK_LIMIT = 256 * 1024 * 1024
+DISK_LIMIT = 384 * 1024 * 1024
 
 
 def _owner_tasks(storage: Path, owner: str) -> Path:
@@ -26,20 +26,32 @@ def task_path(storage: Path, owner: str, job_id) -> Path:
 def save(path: Path, record: dict) -> None:
     temporary = path / "state.tmp"
     temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path / "state.json")
+    for attempt in range(4):
+        try:
+            temporary.replace(path / "state.json")
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(.01)
 
 
 def _read_record(path: Path) -> dict | None:
-    try:
-        return json.loads((path / "state.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
+    for attempt in range(4):
+        try:
+            return json.loads((path / "state.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+        except PermissionError:
+            if attempt == 3:
+                return None
+            time.sleep(.01)
 
 
 def _ttl(record: dict) -> int:
     if record.get("status") == "processing":
         return TTL
-    return {"qa": QA_TTL, "fix": FIX_TTL}.get(record.get("kind"), TTL)
+    return {"qa": QA_TTL, "fix": FIX_TTL, "update": FIX_TTL}.get(record.get("kind"), TTL)
 
 
 def read(path: Path) -> dict | None:
@@ -61,7 +73,7 @@ def recent_jobs(storage: Path, owner: str, kind: str, *, offset: int, limit: int
         record = read(state.parent)
         if record and record.get("kind") == kind:
             records.append({key: record[key] for key in (
-                "id", "filename", "status", "updated", "model", "mode", "artifacts_expired",
+                "id", "filename", "status", "updated", "model", "mode", "artifacts_expired", "draft",
             ) if key in record})
     records.sort(key=lambda item: (item["updated"], item["id"]), reverse=True)
     return records[offset : offset + limit], len(records) > offset + limit
@@ -70,7 +82,7 @@ def recent_jobs(storage: Path, owner: str, kind: str, *, offset: int, limit: int
 def available(path: Path) -> bool:
     root = path.parent.parent
     total = 0
-    finished_fixes = []
+    finished_decks = []
     now = time.time()
     for task in root.glob("*/*"):
         if not task.is_dir():
@@ -83,14 +95,14 @@ def available(path: Path) -> bool:
                     continue
             size = sum(file.stat().st_size for file in task.iterdir())
             total += size
-            if (record and record.get("kind") == "fix" and record.get("status") == "completed"
+            if (record and record.get("kind") in {"fix", "update"} and record.get("status") == "completed"
                     and not record.get("artifacts_expired")):
-                finished_fixes.append((record["updated"], task))
+                finished_decks.append((record["updated"], task))
         except FileNotFoundError:
             continue
-    budget = DISK_LIMIT - 165 * 1024 * 1024
+    budget = DISK_LIMIT - 181 * 1024 * 1024
     # Keep history metadata while releasing old binary artifacts under disk pressure.
-    for _, task in sorted(finished_fixes):
+    for _, task in sorted(finished_decks):
         if total <= budget:
             break
         for artifact in (*task.glob("preview-*.png"), task / "result.pptx"):

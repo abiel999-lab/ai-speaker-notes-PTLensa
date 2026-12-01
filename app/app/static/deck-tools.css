@@ -184,3 +184,17 @@
 @media (max-width: 560px) {
   .deck-fix-comparison { grid-template-columns: 1fr; }
 }
+.deck-upload-progress { display: grid; gap: 10px; margin: 10px 0; padding: 0; list-style: none; }
+.deck-upload-progress li { display: grid; grid-template-columns: minmax(0,1fr) minmax(60px,30%) 3em; align-items: center; gap: 8px; font-size: .8rem; }
+.deck-upload-progress li span { overflow-wrap: anywhere; }
+.deck-upload-progress progress { width: 100%; accent-color: #087c89; }
+.deck-image-option { display: flex; gap: .5rem; align-items: center; font-size: .9rem; }
+[data-tool="update"] .deck-fix-comparison { grid-template-columns: minmax(0,1fr); }
+.np-update-history { margin: 0 0 1rem; padding: 1rem; border: 1px solid #d4e0ec; border-radius: .75rem; background: #fff; }
+.np-update-history h3 { margin: 0 0 .5rem; font-size: 1rem; }
+.np-update-history p:empty { display: none; }
+.np-update-history ul { list-style: none; display: grid; gap: .5rem; padding: 0; margin: .75rem 0; }
+.np-update-history li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; border-top: 1px solid #edf1f6; padding-top: .5rem; }
+.np-update-history li strong { overflow-wrap: anywhere; }
+.np-update-history small { display: block; color: #425b76; }
+.np-update-history [hidden] { display: none !important; }

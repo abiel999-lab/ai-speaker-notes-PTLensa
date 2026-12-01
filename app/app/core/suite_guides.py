@@ -43,11 +43,11 @@ GUIDES = {
                 "Choose Journal to PPT from Workspace and upload a research PDF. Select the source handling option that fits your deck.",
                 "Review the generated slides and download the PowerPoint. Use Q&A Prep from the result to prepare for audience questions.",
             ]),
-            ("Deck Update", [
+            ("Update PowerPoint", [
                 "Choose Update a PowerPoint beside Start from scratch. You can also open it from a completed export.",
-                "Choose a PPTX and describe the change. Optionally attach an Excel, CSV, PDF, Word, text or Markdown source and select the output language.",
-                "Return to the same draft link in this browser to reopen your selected files, instructions, and the latest update job while its result is available.",
-                "Review the changes per slide and download the updated PPTX.",
+                "Choose a PPTX up to 50 MB and describe the new slides. You can attach up to five references totaling 50 MB and choose the output language.",
+                "Luna uses 1 AI Credit and Terra uses 3 AI Credits per added slide. You can let the model request illustrations for new slides.",
+                "Use Review changes to preview the new slides, then download the full editable PPTX. Find processing, failed, and ready jobs under Recent PowerPoint updates in Projects.",
             ]),
         ],
     },

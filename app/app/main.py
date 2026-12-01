@@ -655,10 +655,14 @@ def deck_tool_page(request: Request):
     draft = request.query_params.get("draft", "")
     handoff = request.query_params.get("handoff", "")
     has_handoff = HANDOFF.fullmatch(handoff)
+    update_job = request.query_params.get("update_job", "")
+    requested_job = origin_product == "updater" and HANDOFF.fullmatch(update_job)
     if origin_product == "updater" and request.url.path == "/deck-update":
         location = update_draft_path(new_update_draft())
         if has_handoff:
             location += "&handoff=" + handoff
+        if requested_job:
+            location += "&update_job=" + update_job
         return RedirectResponse(location, status_code=303)
     if request.url.path == "/_notepreso/deck-update" and (
         origin_product != "updater" or not UPDATE_DRAFT.fullmatch(draft)
@@ -669,6 +673,8 @@ def deck_tool_page(request: Request):
         suite_login += "?draft=" + draft
         if has_handoff:
             suite_login += "&handoff=" + handoff
+        if requested_job:
+            suite_login += "&update_job=" + update_job
     identity = request_identity(request)
     if settings.auth_enabled and identity is None:
         target = quote(request.url.path, safe="")
