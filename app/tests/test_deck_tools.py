@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pptx import Presentation
 from pptx.enum.text import PP_ALIGN
+from pptx.util import Inches
 from xlsxwriter import Workbook
 
 from app.api.deck_tools import router
@@ -73,6 +74,16 @@ class Quota:
     def release_chat_message(self, owner):
         assert owner == "alice"
         self.used -= 1
+
+    def account_snapshot(self, owner):
+        return {"plan": "pro"}
+
+    def reserve_slide_credits(self, owner, *, credits, **kwargs):
+        self.used += credits
+        self.reserved = credits
+
+    def refund_slide_credits(self, owner, **kwargs):
+        self.used -= self.reserved
 
 
 @pytest.fixture
@@ -320,3 +331,99 @@ def test_update_job_reopens_result_after_completion(service, presentation):
     assert result.status_code == 202
     assert wait_for_job(client, url)["status"] == "completed"
     assert Presentation(io.BytesIO(client.get(url + "/download").content)).slides[0].shapes.title.text == "November report"
+
+def test_improve_fixer_changes_pptx_uses_terra_and_keeps_review_private(service, presentation, monkeypatch):
+    client, headers, app, model, quota = service
+    deck = Presentation(io.BytesIO(presentation))
+    slide = deck.slides[0]
+    slide.shapes.title.text = "Report ABOUT October and other stuff"
+    box = slide.shapes.add_textbox(Inches(.5), Inches(3.2), Inches(5), Inches(2.1))
+    box.text = "Actual: 12 units; Target: 120 units"
+    box_id = box.shape_id
+    source = io.BytesIO()
+    deck.save(source)
+    model.answers = [{
+        "rewrites": [{"target": 1, "text": "October sales report"}],
+        "tables": [{"target": 3, "rows": [["Metric", "Units"], ["Actual", "12"], ["Target", "120"]]}],
+        "edits": [{"scope": "titles", "slides": [1], "size": 32, "bold": True}],
+    }]
+
+    def preview(settings, before, after, numbers):
+        assert numbers == [1]
+        (after.parent / "preview-after-1.png").write_bytes(b"preview")
+        return [{"slide": 1, "before": False, "after": True}]
+
+    monkeypatch.setattr("app.api.deck_tools.render_fix_preview", preview)
+    base = "/api/v1/deck-tools/fix/jobs"
+    url = base + "/" + str(uuid4())
+    data = {"fix_mode": "improve", "model": "gpt-6.1-terra", "slides": "1"}
+    assert client.post(url, data=data, files=files_for(source.getvalue()), headers=headers).status_code == 202
+    job = wait_for_job(client, url)
+    assert job["status"] == "completed", job
+    assert quota.used == 3 and model.calls[0]["model"] == "gpt-6.1-terra"
+    assert client.get(base).json()["jobs"][0]["mode"] == "improve"
+    assert client.get(url + "/preview/after/1").content == b"preview"
+    download = client.get(url + "/download")
+    assert download.status_code == 200
+    revised = Presentation(io.BytesIO(download.content))
+    assert revised.slides[0].shapes.title.text == "October sales report"
+    assert revised.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].font.bold
+    assert revised.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].font.size.pt == 32
+    table = next(shape for shape in revised.slides[0].shapes if shape.has_table)
+    assert table.shape_id == box_id and table.table.cell(2, 1).text == "120"
+    assert revised.slides[0].notes_slide.notes_text_frame.text == "Final sales were confirmed."
+    assert revised.slides[1].element.get("show") == "0"
+    bob, _ = app.state.session_manager.issue("bob", terms_version=app.state.settings.terms_version)
+    with TestClient(app, cookies={COOKIE_NAME: bob}) as other:
+        assert other.get(base).json()["jobs"] == []
+        assert other.get(url + "/preview/after/1").status_code == 404
+        assert other.get(url + "/download").status_code == 404
+
+
+def test_improve_fixer_refunds_when_proposed_rewrite_alters_figures(service, presentation):
+    client, headers, _, model, quota = service
+    model.answers = [{"rewrites": [{"target": 1, "text": "Report for 2025"}]}]
+    url = "/api/v1/deck-tools/fix/jobs/" + str(uuid4())
+    assert client.post(url, data={"fix_mode": "improve"}, files=files_for(presentation), headers=headers).status_code == 202
+    assert wait_for_job(client, url)["status"] == "failed"
+    assert quota.used == 0
+    assert client.get(url + "/download").status_code == 404
+
+
+def test_fixer_repair_is_independent_of_ai_and_rejects_random_legacy_files(service, presentation, monkeypatch):
+    client, headers, _, model, quota = service
+    monkeypatch.setattr("app.api.deck_tools.render_fix_preview", lambda *args: [])
+
+    def normalize(self, source, output, *, reexport):
+        assert source.suffix == ".pptx" and reexport
+        output.write_bytes(presentation)
+
+    monkeypatch.setattr("app.api.deck_tools.PowerPointNormalizer.normalize", normalize)
+    base = "/api/v1/deck-tools/fix/jobs/"
+    url = base + str(uuid4())
+    assert client.post(url, data={"fix_mode": "repair"}, files=files_for(presentation), headers=headers).status_code == 202
+    assert wait_for_job(client, url)["status"] == "completed"
+    assert client.get(url + "/download").content == presentation
+    assert not model.calls and quota.used == 0
+    damaged = client.post(base + str(uuid4()), data={"fix_mode": "repair"}, headers=headers,
+                          files={"file": ("broken.ppt", b"random bytes")})
+    assert damaged.status_code == 422
+
+def test_repair_rebuilds_missing_package_relationship_without_losing_notes(service, presentation, monkeypatch):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    client, headers, _, model, quota = service
+    monkeypatch.setattr("app.api.deck_tools.render_fix_preview", lambda *args: [])
+    damaged = io.BytesIO()
+    with ZipFile(io.BytesIO(presentation)) as original, ZipFile(damaged, "w", ZIP_DEFLATED) as broken:
+        for name in original.namelist():
+            if name != "_rels/.rels":
+                broken.writestr(name, original.read(name))
+    url = "/api/v1/deck-tools/fix/jobs/" + str(uuid4())
+    response = client.post(url, data={"fix_mode": "repair"}, files=files_for(damaged.getvalue()), headers=headers)
+    assert response.status_code == 202
+    assert wait_for_job(client, url)["status"] == "completed"
+    recovered = Presentation(io.BytesIO(client.get(url + "/download").content))
+    assert recovered.slides[0].notes_slide.notes_text_frame.text == "Final sales were confirmed."
+    assert recovered.slides[1].element.get("show") == "0"
+    assert not model.calls and quota.used == 0

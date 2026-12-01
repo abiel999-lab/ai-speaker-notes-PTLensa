@@ -66,14 +66,20 @@ GUIDES = {
     },
     "fixer": {
         "title": "PPT Fixer guide",
-        "description": "Apply consistent typography and alignment across an existing PowerPoint.",
+        "description": "Improve slides in their existing design, format text, or recover an unreadable PowerPoint.",
         "workspace": "/",
         "sections": [
-            ("Format your slides", [
-                "Upload a PPTX. Choose whether to format all text, title placeholders, or body text. Leave Slides blank for all slides, or enter a range such as 1, 3-5.",
-                "Choose a font, point size or alignment for the selected text. Leave individual controls blank to preserve their current values.",
-                "Add a written instruction if needed. Direct formatting controls work without an AI request. A successful AI instruction uses one AI chat message.",
-                "Select Apply formatting. Review before-and-after changes by slide and download the editable PowerPoint. Refreshing reconnects to the saved job.",
+            ("Improve your slides with AI", [
+                "Upload a PPTX. Enter a slide range or leave it blank to improve the whole deck. Use Additional instruction to ask for clearer wording, specific title formatting, or tables for existing comparisons.",
+                "Luna uses 1 AI Credit per selected slide and Terra uses 3. The AI preserves the slide template and works inside existing layouts.",
+            ]),
+            ("Format or recover a file", [
+                "Apply text formatting changes fonts and point sizes without AI Credits.",
+                "Recover an unreadable file tries to reopen a PPT or PPTX and saves a fresh PPTX. Recovery depends on which file parts are readable. Review the result for conversion differences.",
+            ]),
+            ("Review and download", [
+                "Compare available before-and-after slide previews and download the full editable PPTX. Open it in PowerPoint to play animations.",
+                "Refreshing reconnects to the same job. Recent Fixer jobs keeps processing, completed, and failed jobs for up to seven days. Download results you want to keep.",
             ]),
         ],
     },

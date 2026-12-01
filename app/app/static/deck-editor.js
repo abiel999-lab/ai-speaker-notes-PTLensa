@@ -49,6 +49,110 @@
     let pendingHandoff;
     let reference = null;
     let selected = null;
+    const isFix = kind === 'fix';
+    const mode = form.elements.fix_mode;
+    const progress = workspace.querySelector('.deck-fix-progress');
+    const viewer = workspace.querySelector('[data-fix-viewer]');
+    const slideSelect = workspace.querySelector('[data-fix-slide]');
+    const before = workspace.querySelector('[data-fix-before]');
+    const after = workspace.querySelector('[data-fix-after]');
+    const missingBefore = workspace.querySelector('[data-fix-no-before]');
+    const historyList = workspace.querySelector('[data-fix-history-list]');
+    const historyStatus = workspace.querySelector('[data-fix-history-status]');
+    const historyMore = workspace.querySelector('[data-fix-history-more]');
+    const fixModes = {improve: 'Improve slides', format: 'Apply formatting', repair: 'Recover PowerPoint'};
+    let historyVersion = 0;
+    let historyOffset = 0;
+    let previewJob = null;
+
+    function validFile(next) {
+      const extension = isFix && mode.value === 'repair' ? /\.pptx?$/i : /\.pptx$/i;
+      return extension.test(next.name) && next.size && next.size <= Number(file.dataset.maxMb) * 1024 ** 2;
+    }
+
+    function syncFixMode() {
+      const improve = mode.value === 'improve';
+      const format = mode.value === 'format';
+      const repair = mode.value === 'repair';
+      for (const [key, visible] of [['model', improve], ['slides', improve], ['format', format],
+        ['instruction', improve], ['examples', improve]]) {
+        const group = workspace.querySelector('[data-fix-' + key + ']');
+        group.hidden = !visible;
+        group.querySelectorAll('input, textarea, select, button').forEach(control => { control.disabled = !visible; });
+        if (key === 'format') group.disabled = !visible;
+      }
+      file.accept = repair ? '.ppt,.pptx' : '.pptx';
+      workspace.querySelector('[data-deck-file-types]').textContent =
+        (repair ? 'PPT or PPTX' : 'PPTX') + ' · up to ' + file.dataset.maxMb + ' MB';
+      workspace.querySelector('[data-fix-cost]').textContent = improve
+        ? 'Uses AI Credits for each selected slide. Your original stays in place.'
+        : repair ? 'No AI Credits used. Recovery depends on which parts of the file are readable.'
+          : 'No AI Credits used. Your original stays in place.';
+      button.textContent = fixModes[mode.value];
+      if (selected && !validFile(selected)) setFile(null);
+    }
+
+    function showSlide() {
+      const frame = previewJob.preview.find(item => String(item.slide) === slideSelect.value);
+      const base = jobs.path(kind, previewJob.id) + '/preview/';
+      before.hidden = !frame.before;
+      missingBefore.hidden = frame.before;
+      if (frame.before) before.src = base + 'before/' + frame.slide;
+      else before.removeAttribute('src');
+      after.src = base + 'after/' + frame.slide;
+    }
+
+    async function loadFixHistory(append = false) {
+      const version = ++historyVersion;
+      const offset = append ? historyOffset : 0;
+      historyMore.disabled = true;
+      if (!historyList.childElementCount) historyStatus.textContent = 'Loading jobs…';
+      try {
+        const response = await fetch('/api/v1/deck-tools/fix/jobs?offset=' + offset,
+          {cache:'no-store', signal:AbortSignal.timeout(12000)});
+        if (!response.ok) throw Error();
+        const page = await response.json();
+        if (version !== historyVersion) return;
+        if (!append) historyList.replaceChildren();
+        for (const job of page.jobs) {
+          const row = document.createElement('article');
+          row.className = 'deck-fix-job';
+          const details = document.createElement('div');
+          const title = document.createElement('strong');
+          title.textContent = job.filename;
+          const meta = document.createElement('small');
+          const state = {processing:'Processing', completed:'Completed', failed:'Failed'}[job.status];
+          meta.textContent = [state, fixModes[job.mode], new Date(job.updated * 1000).toLocaleString(),
+            job.artifacts_expired ? 'Download expired' : null].filter(Boolean).join(' · ');
+          details.append(title, meta);
+          const actions = document.createElement('div');
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.className = 'deck-secondary';
+          open.textContent = {processing:'Track job', completed:'Open result', failed:'View error'}[job.status];
+          open.addEventListener('click', () => {
+            if (!button.disabled) void work(onStatus => jobs.poll(kind, job.id, onStatus, {missingLimit:1}));
+          });
+          actions.append(open);
+          if (job.status === 'completed' && !job.artifacts_expired) {
+            const link = document.createElement('a');
+            link.className = 'deck-secondary';
+            link.href = jobs.path(kind, job.id) + '/download';
+            link.textContent = 'Download PPTX';
+            actions.append(link);
+          }
+          row.append(details, actions);
+          historyList.append(row);
+        }
+        historyOffset = offset + page.jobs.length;
+        historyMore.hidden = !page.has_more;
+        historyStatus.textContent = historyOffset ? '' : 'No Fixer jobs yet.';
+      } catch {
+        if (version === historyVersion) historyStatus.textContent = 'Could not load Fixer jobs. Refresh to try again.';
+      } finally {
+        if (version === historyVersion) historyMore.disabled = false;
+      }
+    }
 
     function draftMessage(message) {
       draftStatus.textContent = message;
@@ -84,15 +188,21 @@
       changes.replaceChildren();
       result.hidden = true;
       empty.hidden = false;
+      if (viewer) {
+        viewer.hidden = true;
+        before.removeAttribute('src');
+        after.removeAttribute('src');
+        previewJob = null;
+      }
     }
 
     function setFile(next, persist = true) {
       clearResult();
       selected = next || null;
-      if (selected && (!/\.pptx$/i.test(selected.name) || !selected.size || selected.size > Number(file.dataset.maxMb) * 1024 ** 2)) {
+      if (selected && !validFile(selected)) {
         selected = null;
         file.value = '';
-        show('Choose a non-empty PPTX within the upload limit.', 'error');
+        show('Choose a supported PowerPoint within the upload limit.', 'error');
       } else {
         show('');
       }
@@ -172,9 +282,25 @@
       showComparison(job.comparison);
       download.href = jobs.path(kind, job.id) + '/download';
       empty.hidden = true;
-      download.hidden = false;
+      download.hidden = Boolean(job.artifacts_expired);
       result.hidden = false;
-      show((job.filename || 'Your PowerPoint') + ' is ready to review.', 'success');
+      if (isFix) {
+        if (job.mode === 'repair') summary.textContent = 'Recovered as a new PPTX. Review the slides before sharing.';
+        if (job.artifacts_expired) summary.textContent += ' The downloadable file and previews have expired.';
+        else if (job.preview?.length) {
+          previewJob = job;
+          slideSelect.replaceChildren(...job.preview.map(item => new Option('Slide ' + item.slide, item.slide)));
+          workspace.querySelector('[data-fix-preview-caption]').textContent = job.preview.length < job.preview_total
+            ? `Showing previews for ${job.preview.length} of ${job.preview_total} slides. The download includes the complete presentation.`
+            : 'Static previews. Open the downloaded PPTX to play animations.';
+          showSlide();
+          viewer.hidden = false;
+        } else if (job.mode) {
+          summary.textContent += ' Slide previews are unavailable for this file.';
+        }
+      }
+      show(job.artifacts_expired ? 'Saved change summary opened.' :
+        (job.filename || 'Your PowerPoint') + ' is ready to review.', 'success');
       workspace.querySelector('#comparison-title').focus();
     }
 
@@ -183,14 +309,26 @@
       login.hidden = true;
       const controls = [...form.elements].filter(control => !control.disabled);
       controls.forEach(control => { control.disabled = true; });
-      form.setAttribute('aria-busy', 'true');
+      if (progress) {
+        progress.removeAttribute('value');
+        progress.hidden = false;
+      } else form.setAttribute('aria-busy', 'true');
       try {
-        ready(await run(message => show(message, 'working')));
+        ready(await run((message, percent) => {
+          show(message, 'working');
+          if (!progress) return;
+          if (Number.isFinite(percent)) progress.value = percent;
+          else progress.removeAttribute('value');
+        }));
       } catch (error) {
         show(error.message, 'error');
       } finally {
         controls.forEach(control => { control.disabled = false; });
         form.removeAttribute('aria-busy');
+        if (progress) {
+          progress.hidden = true;
+          void loadFixHistory();
+        }
       }
     }
 
@@ -208,9 +346,8 @@
       for (const field of ['language', 'font', 'size', 'alignment']) {
         if (!body.get(field)) body.delete(field);
       }
-      if (kind === 'fix' && !body.get('instruction')?.trim() &&
-          !['font', 'size', 'alignment'].some(field => body.has(field))) {
-        show('Choose a font, size, or alignment, or write an instruction.', 'error');
+      if (isFix && mode.value === 'format' && !body.has('font') && !body.has('size')) {
+        show('Choose a font or text size to apply.', 'error');
         return;
       }
       const attachment = body.get('attachment');
@@ -230,7 +367,11 @@
         }
         const headers = {'X-Requested-With':'fetch'};
         if (account.csrf_token) headers['X-CSRF-Token'] = account.csrf_token;
-        return jobs.start(kind, body, headers, onStatus, scope);
+        const options = isFix ? {
+          uploadProgress: update => onStatus(window.NotePresoUpload.describe(update, 'Upload complete. Starting your job…'), update.percent),
+          onAccepted: () => void loadFixHistory(),
+        } : undefined;
+        return jobs.start(kind, body, headers, onStatus, scope, options);
       });
     });
     function resumeJob() {
@@ -239,6 +380,14 @@
         show('Checking your saved job…', 'working');
         void work(onStatus => jobs.poll(kind, job, onStatus, {scope}));
       }
+    }
+
+    if (isFix) {
+      mode.addEventListener('change', syncFixMode);
+      slideSelect.addEventListener('change', showSlide);
+      historyMore.addEventListener('click', () => void loadFixHistory(true));
+      syncFixMode();
+      void loadFixHistory();
     }
 
     if (scope) {

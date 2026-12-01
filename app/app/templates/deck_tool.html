@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" href="/static/notepreso-favicon-original.png">
   <link rel="stylesheet" href="/static/app.css?v=workspace-blue-1">
   <link rel="stylesheet" href="{{ chrome }}/site-chrome.css?v=audit-closeout-1">
-  <link rel="stylesheet" href="/static/deck-tools.css?v=presentation-spacing-1">
+  <link rel="stylesheet" href="/static/deck-tools.css?v=fixer-studio-1">
 </head>
 <body class="deck-workspace-page{% if workspace_product == 'updater' %} deck-presentation-page{% endif %}"{% if workspace_product == 'fixer' %} data-np-sync-workspace{% endif %}>
 <header class="topbar">
@@ -33,8 +33,9 @@
 </main>
 <footer class="footer"><div class="footer-inner"><span>NotePreso · by Actia Carbon</span><span><a href="/how-to">Guide</a> · <a href="/support">Support</a> · <a href="/privacy">Privacy</a></span></div></footer>
 <script src="/static/deck-handoff.js?v=1" defer></script>
-<script src="/static/deck-jobs.js?v=drafts-1" defer></script>
-<script src="/static/deck-editor.js?v=drafts-1" defer></script>
+{% if tool == 'fix' %}<script src="/static/upload-progress.js?v=1" defer></script>{% endif %}
+<script src="/static/deck-jobs.js?v=fixer-studio-1" defer></script>
+<script src="/static/deck-editor.js?v=fixer-studio-1" defer></script>
 <script src="{{ chrome }}/site-chrome.js?v=workspace-docs-20261119" defer></script>
 </body>
 </html>

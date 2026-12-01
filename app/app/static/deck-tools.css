@@ -170,3 +170,17 @@
   .deck-presentation-page .deck-options { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .deck-presentation-page .deck-review-empty { margin: 16px; }
 }
+.deck-fix-progress { width: 100%; height: .65rem; accent-color: #087c89; }
+.deck-fix-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block: .75rem; }
+.deck-fix-comparison figure { min-width: 0; margin: 0; }
+.deck-fix-comparison figcaption { margin-bottom: .4rem; font-weight: 650; }
+.deck-fix-comparison img { display: block; width: 100%; border: 1px solid #d4e0ec; border-radius: .5rem; background: white; }
+.deck-fix-history { margin-top: 1.25rem; }
+.deck-fix-job { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem; border: 1px solid #d4e0ec; border-radius: .65rem; }
+.deck-fix-job strong { overflow-wrap: anywhere; }
+.deck-fix-job small { display: block; color: #425b76; margin-top: .25rem; }
+.deck-fix-job > div:last-child { display: flex; gap: .5rem; flex-wrap: wrap; }
+[data-fix-history-more] { margin-top: .75rem; }
+@media (max-width: 560px) {
+  .deck-fix-comparison { grid-template-columns: 1fr; }
+}

@@ -55,7 +55,7 @@
         missing = 0;
         if (job.status === 'completed') return job;
         if (job.status === 'failed') throw new Error(job.error || 'The job could not finish.');
-        onStatus('Processing. You can refresh and continue from this job.');
+        onStatus(job.message || 'Processing. You can refresh and continue from this job.', job.progress);
       } else if (response.status === 404) {
         onStatus('Waiting for the server to confirm the submission…');
       } else if (response.status === 429 || response.status >= 500) {

@@ -45,13 +45,13 @@ class PowerPointNormalizer:
             return configured if Path(configured).exists() or shutil.which(configured) else None
         return shutil.which("libreoffice") or shutil.which("soffice")
 
-    def normalize(self, source: Path, output: Path) -> None:
+    def normalize(self, source: Path, output: Path, *, reexport: bool = False) -> None:
         suffix = self._detect_powerpoint_suffix(source)
 
         output.parent.mkdir(parents=True, exist_ok=True)
         output.unlink(missing_ok=True)
 
-        if suffix == ".pptx":
+        if suffix == ".pptx" and not reexport:
             shutil.copy2(source, output)
             try:
                 self._verify_openable(output)
@@ -99,7 +99,7 @@ class PowerPointNormalizer:
                 "--nolockcheck",
                 "--norestore",
                 "--nofirststartwizard",
-                f"-env:UserInstallation=file://{profile_dir}",
+                f"-env:UserInstallation={profile_dir.resolve().as_uri()}",
                 "--convert-to",
                 "pptx:Impress MS PowerPoint 2007 XML",
                 "--outdir",
@@ -133,6 +133,27 @@ class PowerPointNormalizer:
             shutil.copy2(candidates[0], output)
 
         self._verify_openable(output)
+
+    def recover(self, source: Path, output: Path) -> None:
+        if source.suffix.lower() == ".pptx" and zipfile.is_zipfile(source):
+            try:
+                with zipfile.ZipFile(source) as original:
+                    if "_rels/.rels" not in original.namelist():
+                        # Restore the package entry point without rewriting any slide parts.
+                        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as repaired:
+                            for member in original.infolist():
+                                with original.open(member) as incoming, repaired.open(member, "w") as outgoing:
+                                    shutil.copyfileobj(incoming, outgoing, length=256 * 1024)
+                            repaired.writestr("_rels/.rels", (
+                                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                                'relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'
+                            ))
+                        self._verify_openable(output)
+                        return
+            except (OSError, RuntimeError, zipfile.BadZipFile):
+                output.unlink(missing_ok=True)
+        self.normalize(source, output, reexport=True)
 
     @staticmethod
     def _detect_powerpoint_suffix(source: Path) -> str:

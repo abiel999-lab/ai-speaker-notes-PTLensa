@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.api.suite_routes import FIXER, PRESENTATION, host_product
 from app.core.entitlements import PlanLimitError
+from app.core.model_policy import credits_for_slides
 from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, OpenAIModel, PresentationDeck
 from app.services.chat import JobChatService
@@ -28,8 +29,10 @@ from app.services.deck_ai import DeckAIError
 from app.services import deck_tasks
 from app.services.deck_update import update_deck
 from app.services.document_extract import DocumentError, MAX_BYTES
-from app.services.ppt_editor import PPTX_TYPE, EditError, EditedDeck
-from app.services.ppt_fixer import FormatEdit, fix_deck
+from app.services.ppt_editor import PPTX_TYPE, EditError, EditedDeck, open_deck
+from app.services.ppt_fixer import FormatEdit, fix_deck, improve_deck
+from app.services.ppt_normalizer import PowerPointNormalizationError, PowerPointNormalizer
+from app.services.ppt_renderer import LibreOfficeSlideRenderer
 from app.services.qa_prep import Questions, prepare_questions, slide_context
 from app.services.update_attachment import attachment_text
 
@@ -92,15 +95,16 @@ def ai_usage(request: Request, owner: str):
 
 
 @contextmanager
-def uploaded_pptx(request: Request, upload: UploadFile):
+def uploaded_pptx(request: Request, upload: UploadFile, *, repair: bool = False):
     settings = request.app.state.settings
-    if Path(upload.filename or "").suffix.lower() != ".pptx":
+    suffix = Path(upload.filename or "").suffix.lower()
+    if suffix != ".pptx" and not (repair and suffix == ".ppt"):
         raise HTTPException(422, "Choose a .pptx file to continue.")
     limit = min(settings.max_upload_bytes, 30 * 1024 * 1024)
     if upload.size is not None and upload.size > limit:
         raise HTTPException(413, f"Choose a PPTX up to {limit // (1024 * 1024)} MB.")
     with TemporaryDirectory(prefix="notepreso-deck-") as directory:
-        path = Path(directory) / "input.pptx"
+        path = Path(directory) / ("input" + suffix)
         with path.open("wb") as target:
             remaining = limit
             while chunk := upload.file.read(min(1024 * 1024, remaining + 1)):
@@ -109,10 +113,17 @@ def uploaded_pptx(request: Request, upload: UploadFile):
                     raise HTTPException(413, f"Choose a PPTX up to {limit // (1024 * 1024)} MB.")
                 target.write(chunk)
         try:
+            if suffix == ".ppt":
+                with path.open("rb") as source:
+                    if source.read(8) != bytes.fromhex("D0CF11E0A1B11AE1"):
+                        raise UploadValidationError("This is not a readable legacy PowerPoint file.")
+                yield path
+                return
             validate_pptx_package(
                 path,
                 max_entries=settings.max_zip_entries,
                 max_uncompressed_bytes=min(settings.max_uncompressed_bytes, 150 * 1024 * 1024),
+                allow_missing_root_relationship=repair,
             )
         except UploadValidationError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -230,7 +241,111 @@ def update(
     return edited_response(result)
 
 Tool = Literal["qa", "fix", "update"]
+FixMode = Literal["improve", "format", "repair"]
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deck-tools")
+
+
+@contextmanager
+def fix_credits(request, owner, record, count):
+    wallet = request.app.state.entitlements
+    key = "ppt-fixer:" + uuid4().hex
+    try:
+        wallet.reserve_slide_credits(
+            owner, credits=credits_for_slides(record["model"], count), job_id=record["id"],
+            idempotency_key=key, metadata={"tool": "ppt_fixer", "model": record["model"], "slides": count},
+        )
+    except PlanLimitError as exc:
+        raise HTTPException(402, str(exc)) from None
+    try:
+        yield
+    except Exception:
+        try:
+            wallet.refund_slide_credits(owner, reservation_key=key, idempotency_key=key + ":refund")
+        except Exception:
+            logger.exception("fix_credit_refund_failed task=%s", record["id"])
+        raise
+
+
+def save_output(edited, output):
+    with edited.file, output.open("wb") as target:
+        shutil.copyfileobj(edited.file, target, length=256 * 1024)
+
+
+def render_fix_preview(settings, source, output, numbers):
+    # Render a static sample. PowerPoint animations remain in the editable download.
+    renderer = LibreOfficeSlideRenderer(settings.libreoffice_bin, dpi=72, isolated=True)
+    if not renderer.available():
+        return []
+    preview = {}
+    remaining = 16 * 1024 * 1024
+    for side, file in (("after", output), ("before", source)):
+        if file.suffix != ".pptx":
+            continue
+        try:
+            with TemporaryDirectory(prefix="notepreso-fix-preview-") as directory:
+                for number, image in renderer.render(file, Path(directory), slide_numbers=set(numbers)).items():
+                    size = image.stat().st_size
+                    if size <= remaining:
+                        shutil.move(image, output.parent / f"preview-{side}-{number}.png")
+                        preview.setdefault(number, []).append(side)
+                        remaining -= size
+        except Exception as exc:
+            logger.info("fix_preview_unavailable side=%s type=%s", side, type(exc).__name__)
+    return [{"slide": number, "before": "before" in sides, "after": "after" in sides}
+            for number, sides in sorted(preview.items()) if "after" in sides]
+
+
+def process_fix(request, owner, path, record, options, service):
+    mode = options["fix_mode"]
+    source = path / options["input_name"]
+    output = path / "result.pptx"
+    settings = request.app.state.settings
+
+    def progress(message, done=None, total=None):
+        record.update(message=message, progress=round(100 * done / total) if total else None, updated=time.time())
+        deck_tasks.save(path, record)
+
+    if mode == "repair":
+        progress("Repairing the PowerPoint package…")
+        try:
+            PowerPointNormalizer(libreoffice_bin=settings.libreoffice_bin, timeout_seconds=100).recover(source, output)
+            validate_pptx_package(output, max_entries=settings.max_zip_entries,
+                                  max_uncompressed_bytes=min(settings.max_uncompressed_bytes, 150 * 1024 * 1024))
+            if output.stat().st_size > 40 * 1024 * 1024:
+                raise EditError("The repaired PowerPoint exceeds the 40 MB download limit.")
+            numbers = list(range(1, len(open_deck(output).slides) + 1))
+        except (PowerPointNormalizationError, UploadValidationError):
+            raise EditError("This PowerPoint could not be recovered. Try a backup or a fresh export.") from None
+        comparison = {"items": [], "total": 0}
+    else:
+        if mode == "improve":
+            deck = open_deck(source)
+            numbers = options["slides"] or list(range(1, len(deck.slides) + 1))
+            if numbers[-1] > len(deck.slides):
+                raise EditError("The selected range extends past the last slide.")
+            progress("Improving selected slides…", 0, len(numbers))
+            with fix_credits(request, owner, record, len(numbers)):
+                edited = improve_deck(
+                    deck, client=service.client, model=record["model"], instruction=options["instruction"],
+                    slides=numbers, formatting=options["formatting"],
+                    progress=lambda done, total: progress(f"Improved {done} of {total} selected slides.", done, total),
+                )
+                save_output(edited, output)
+        elif options["instruction"]:
+            with ai_usage(request, owner):
+                edited = fix_deck(source, client=service.client, model=service.settings.openai_chat_model,
+                                  instruction=options["instruction"], formatting=options["formatting"])
+                save_output(edited, output)
+        else:
+            edited = fix_deck(source, client=None, model="", instruction="", formatting=options["formatting"])
+            save_output(edited, output)
+        comparison = {"items": edited.changes, "total": edited.total_changes}
+        numbers = sorted({item["slide"] for item in edited.changes})
+    progress("Preparing the slide comparison…")
+    if mode is not None:
+        record["preview"] = render_fix_preview(settings, source, output, numbers[:12])
+        record["preview_total"] = len(numbers)
+    record["comparison"] = comparison
 
 
 def requested_slides(value: str) -> list[int]:
@@ -252,7 +367,9 @@ def requested_slides(value: str) -> list[int]:
 def finish_task(request: Request, owner: str, path: Path, record: dict, options: dict) -> None:
     try:
         service = request.app.state.chat_service
-        needs_ai = record["kind"] != "fix" or bool(options["instruction"])
+        needs_ai = record["kind"] != "fix" or options["fix_mode"] == "improve" or (
+            options["fix_mode"] != "repair" and bool(options["instruction"])
+        )
         if needs_ai and (not service or service.client is None):
             raise HTTPException(503, "Deck AI is temporarily unavailable.")
         source_id = options["job_id"]
@@ -266,38 +383,27 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                     audience=options["audience"], count=options["count"], focus=options["focus"],
                 )
             record["questions"] = result.model_dump()["items"]
+        elif kind == "fix":
+            process_fix(request, owner, path, record, options, service)
         else:
-            if kind == "fix":
-                if needs_ai:
-                    with ai_usage(request, owner):
-                        edited = fix_deck(
-                            path_to_deck, client=service.client, model=service.settings.openai_chat_model,
-                            instruction=options["instruction"], formatting=options["formatting"],
-                        )
-                else:
-                    edited = fix_deck(
-                        path_to_deck, client=None, model="", instruction="", formatting=options["formatting"],
-                    )
-            else:
-                attachment = path / "attachment"
-                text = attachment_text(options["attachment_name"], attachment.read_bytes()) if attachment.exists() else None
-                with ai_usage(request, owner):
-                    edited = update_deck(
-                        path_to_deck, client=service.client, model=service.settings.openai_chat_model,
-                        instruction=options["instruction"], language=options["language"], attachment=text,
-                    )
-            with edited.file, (path / "result.pptx").open("wb") as output:
-                shutil.copyfileobj(edited.file, output, length=256 * 1024)
+            attachment = path / "attachment"
+            text = attachment_text(options["attachment_name"], attachment.read_bytes()) if attachment.exists() else None
+            with ai_usage(request, owner):
+                edited = update_deck(
+                    path_to_deck, client=service.client, model=service.settings.openai_chat_model,
+                    instruction=options["instruction"], language=options["language"], attachment=text,
+                )
+                save_output(edited, path / "result.pptx")
             record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
         record["status"] = "completed"
-    except (HTTPException, EditError, DocumentError) as exc:
+    except (HTTPException, EditError, DocumentError, DeckAIError) as exc:
         record.update(status="failed", error=exc.detail if isinstance(exc, HTTPException) else str(exc))
     except Exception as exc:
         logger.error("deck_task_failed id=%s kind=%s type=%s", record["id"], record["kind"], type(exc).__name__)
         record.update(status="failed", error="This job could not finish. Try submitting it again.")
     finally:
         try:
-            (path / "input.pptx").unlink(missing_ok=True)
+            (path / options["input_name"]).unlink(missing_ok=True)
             (path / "attachment").unlink(missing_ok=True)
             if record["status"] != "completed":
                 (path / "result.pptx").unlink(missing_ok=True)
@@ -320,6 +426,7 @@ def start_task(
     slides: str = Form("", max_length=120), font: str | None = Form(None),
     size: float | None = Form(None),
     alignment: Literal["left", "center", "right", "justify"] | None = Form(None),
+    fix_mode: FixMode | None = Form(None),
 ):
     tool_origin(request, kind)
     identity = _require_api_access(request, mutate=True)
@@ -334,20 +441,26 @@ def start_task(
         raise HTTPException(422, "Choose one PowerPoint to continue.")
     if attachment and kind != "update":
         raise HTTPException(422, "Attachments are supported in Deck Update.")
-    if model and kind != "qa":
-        raise HTTPException(422, "Model selection is supported in Q&A Prep.")
+    if fix_mode and kind != "fix":
+        raise HTTPException(422, "This mode is only available in PPT Fixer.")
+    if model and kind != "qa" and fix_mode != "improve":
+        raise HTTPException(422, "Select a model for Q&A Prep or Improve slides.")
+    if fix_mode and request.app.state.settings.auth_enabled:
+        if request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro":
+            raise HTTPException(402, "PPT Fixer requires an active Pro subscription.")
     instruction = instruction.strip()
     formatting = None
-    if kind == "fix":
+    selected_slides = []
+    if kind == "fix" and fix_mode != "repair":
         selected_slides = requested_slides(slides)
         if font or size is not None or alignment:
             try:
                 formatting = FormatEdit(scope=scope, slides=selected_slides, font=font, size=size, alignment=alignment)
             except ValidationError:
                 raise HTTPException(422, "Choose a valid font, size, and alignment.") from None
-        elif scope != "all" or selected_slides:
+        elif fix_mode != "improve" and (scope != "all" or selected_slides):
             raise HTTPException(422, "Choose a font, size, or alignment to apply to that selection.")
-        if not instruction and not formatting:
+        if fix_mode != "improve" and not instruction and not formatting:
             raise HTTPException(422, "Choose a formatting change or enter an instruction.")
     if kind == "update" and not instruction:
         raise HTTPException(422, "Describe the update you want.")
@@ -355,6 +468,7 @@ def start_task(
     if not _slots.acquire(blocking=False):
         raise HTTPException(429, "Another deck job is processing. Try again shortly.")
     created = False
+    input_name = "input.pptx"
     try:
         if not deck_tasks.available(path):
             raise HTTPException(503, "Deck tools are temporarily at capacity. Try again later.")
@@ -364,8 +478,9 @@ def start_task(
         except FileExistsError:
             raise HTTPException(409, "This submission already exists. Check its status.") from None
         if file is not None:
-            with uploaded_pptx(request, file) as staged:
-                shutil.move(staged, path / "input.pptx")
+            with uploaded_pptx(request, file, repair=fix_mode == "repair") as staged:
+                input_name = staged.name
+                shutil.move(staged, path / input_name)
         if attachment is not None:
             data = attachment.file.read(MAX_BYTES + 1)
             if not data or len(data) > MAX_BYTES:
@@ -378,9 +493,14 @@ def start_task(
         }
         if kind == "qa":
             record["model"] = model or request.app.state.settings.openai_chat_model
+        if fix_mode:
+            record["mode"] = fix_mode
+        if fix_mode == "improve":
+            record["model"] = model or OpenAIModel.gpt_6_luna
         deck_tasks.save(path, record)
         options = dict(
             job_id=job_id, instruction=instruction, language=language, formatting=formatting,
+            fix_mode=fix_mode, slides=selected_slides, input_name=input_name,
             attachment_name=(attachment.filename or "") if attachment else "",
             audience=audience, count=count, focus=focus.strip(),
         )
@@ -403,17 +523,26 @@ def owned_task(request: Request, kind: Tool, task_id: UUID):
     return path, record
 
 
-@router.get("/qa/jobs")
-def recent_qa_tasks(request: Request, offset: int = Query(0, ge=0)):
-    tool_origin(request, "qa")
+@router.get("/{kind}/jobs")
+def recent_tasks(request: Request, kind: Literal["qa", "fix"], offset: int = Query(0, ge=0)):
+    tool_origin(request, kind)
     owner = _require_api_access(request).owner_key
-    jobs, has_more = deck_tasks.recent_qa(request.app.state.settings.storage_dir, owner, offset=offset, limit=25)
+    jobs, has_more = deck_tasks.recent_jobs(request.app.state.settings.storage_dir, owner, kind, offset=offset, limit=25)
     return JSONResponse({"jobs": jobs, "has_more": has_more}, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{kind}/jobs/{task_id}")
 def task_status(request: Request, kind: Tool, task_id: UUID):
-    return owned_task(request, kind, task_id)[1]
+    return JSONResponse(owned_task(request, kind, task_id)[1], headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/fix/jobs/{task_id}/preview/{side}/{slide}")
+def fix_preview(request: Request, task_id: UUID, side: Literal["before", "after"], slide: int):
+    path, record = owned_task(request, "fix", task_id)
+    image = path / f"preview-{side}-{slide}.png"
+    if record["status"] != "completed" or not image.is_file():
+        raise HTTPException(404, "This slide preview is unavailable.")
+    return FileResponse(image, media_type="image/png", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{kind}/jobs/{task_id}/download")
@@ -438,5 +567,6 @@ def task_download(request: Request, kind: Tool, task_id: UUID):
     if record["status"] != "completed" or not output.is_file():
         raise HTTPException(404, "The result is not available.")
     filename = Path(record["filename"]).stem
-    suffix = "formatted" if kind == "fix" else "updated"
-    return FileResponse(output, media_type=PPTX_TYPE, filename=f"{filename}-{suffix}.pptx")
+    suffix = {"improve": "improved", "repair": "recovered"}.get(record.get("mode"), "formatted") if kind == "fix" else "updated"
+    return FileResponse(output, media_type=PPTX_TYPE, filename=f"{filename}-{suffix}.pptx",
+                        headers={"Cache-Control": "private, no-store"})

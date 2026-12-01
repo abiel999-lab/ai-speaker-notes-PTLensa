@@ -184,9 +184,10 @@ class PowerPointSlideRenderer:
 class LibreOfficeSlideRenderer:
     """Render PPTX slides to PNG using LibreOffice + PyMuPDF."""
 
-    def __init__(self, libreoffice_bin: str = "auto", *, dpi: int = 120) -> None:
+    def __init__(self, libreoffice_bin: str = "auto", *, dpi: int = 120, isolated: bool = False) -> None:
         self.libreoffice_bin = libreoffice_bin
         self.dpi = dpi
+        self.isolated = isolated
 
     @property
     def name(self) -> str:
@@ -264,6 +265,10 @@ class LibreOfficeSlideRenderer:
             render_source = tmp_path / "render-source.pptx"
             _make_hidden_slides_renderable(pptx_path, render_source)
 
+            env = None
+            if self.isolated:
+                env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SystemRoot") if key in os.environ}
+                env.update(HOME=str(tmp_path), TMPDIR=str(tmp_path), SAL_USE_VCLPLUGIN="svp")
             result = subprocess.run(
                 [
                     executable,
@@ -284,6 +289,7 @@ class LibreOfficeSlideRenderer:
                 stderr=subprocess.PIPE,
                 timeout=180,
                 text=True,
+                env=env,
             )
             if result.returncode != 0:
                 raise RuntimeError(

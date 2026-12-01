@@ -10,23 +10,32 @@
     {% else %}
       <h1 id="deck-workspace-title" tabindex="-1">PPT Fixer</h1>
     {% endif %}
-    <p>{% if is_update %}Refresh an existing deck with a new briefing, data, or source document.{% else %}Apply consistent typography and alignment across an existing PowerPoint.{% endif %}</p>
+    <p>{% if is_update %}Refresh an existing deck with a new briefing, data, or source document.{% else %}Improve slide content in its existing design, format text, or recover a PowerPoint that will not open.{% endif %}</p>
   </div>
 
   <div class="deck-layout">
     <section class="deck-panel" aria-labelledby="deck-edit-title">
       <div class="deck-panel-head">
-        <h3 id="deck-edit-title">{% if is_update %}Source and instructions{% else %}Set up your formatting changes{% endif %}</h3>
+        <h3 id="deck-edit-title">Source and instructions</h3>
       </div>
       <form id="deck-editor" class="deck-editor-form" method="post" enctype="multipart/form-data">
         <label class="deck-upload" for="deck-upload-input" data-deck-drop>
           <span class="deck-upload-icon" aria-hidden="true">↑</span>
-          <span class="deck-upload-copy"><strong id="deck-source">Choose or drop a PowerPoint</strong><small>PPTX · up to {{ upload_mb }} MB</small></span>
+          <span class="deck-upload-copy"><strong id="deck-source">Choose or drop a PowerPoint</strong><small data-deck-file-types>PPTX · up to {{ upload_mb }} MB</small></span>
           <span class="deck-secondary" aria-hidden="true" data-deck-browse>Browse</span>
           <input id="deck-upload-input" name="file" type="file" data-max-mb="{{ upload_mb }}" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" aria-label="Choose a PowerPoint">
         </label>
         {% if not is_update %}
-        <fieldset class="deck-format-options">
+        <div class="deck-options">
+          <label class="deck-field"><span>What do you want to do?</span>
+            <select name="fix_mode"><option value="improve">Improve slides with AI</option><option value="format">Apply text formatting</option><option value="repair">Recover an unreadable file</option></select>
+          </label>
+          <label class="deck-field" data-fix-model><span>AI model</span>
+            <select name="model"><option value="gpt-6-luna">GPT-6 Luna · 1 credit/slide</option><option value="gpt-6.1-terra">GPT-6.1 Terra · 3 credits/slide</option></select>
+          </label>
+        </div>
+        <label class="deck-field" data-fix-slides><span>Slides to improve <small>Optional</small></span><input name="slides" type="text" maxlength="120" placeholder="All slides · e.g. 1, 3-5"></label>
+        <fieldset class="deck-format-options" data-fix-format hidden disabled>
           <legend>Formatting options</legend>
           <div class="deck-options">
             <label class="deck-field"><span>Apply to</span>
@@ -37,24 +46,21 @@
               <select name="font"><option value="">Keep current</option><option>Aptos</option><option>Arial</option><option>Calibri</option><option>Georgia</option><option>Inter</option><option>Times New Roman</option><option>Verdana</option></select>
             </label>
             <label class="deck-field"><span>Size (pt)</span><input name="size" type="number" min="6" max="96" step="0.5" placeholder="Keep current"></label>
-            <label class="deck-field"><span>Alignment</span>
-              <select name="alignment"><option value="">Keep current</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option><option value="justify">Justify</option></select>
-            </label>
           </div>
         </fieldset>
         {% endif %}
-        <label class="deck-field">
+        <label class="deck-field"{% if not is_update %} data-fix-instruction{% endif %}>
           <span>{% if is_update %}What should change?{% else %}Additional instruction <small>Optional</small>{% endif %}</span>
-          <textarea name="instruction" rows="3" maxlength="2000"{% if is_update %} required{% endif %} placeholder="{% if is_update %}Update the sales totals and summary from the attached spreadsheet.{% else %}Use Aptos 28 pt and align all titles to the left.{% endif %}"></textarea>
+          <textarea name="instruction" rows="3" maxlength="2000"{% if is_update %} required{% endif %} placeholder="{% if is_update %}Update the sales totals and summary from the attached spreadsheet.{% else %}Simplify dense slides and turn existing comparisons into tables where they fit.{% endif %}"></textarea>
         </label>
-        <div class="deck-examples" role="group" aria-label="Example instructions">
+        <div class="deck-examples" role="group" aria-label="Example instructions"{% if not is_update %} data-fix-examples{% endif %}>
           {% if is_update %}
           <button type="button" class="deck-example" data-instruction="Change the reporting period to November across the deck.">Change report period</button>
           <button type="button" class="deck-example" data-instruction="Add a slide summarizing three key findings from the attached document.">Summarize an attachment</button>
           {% else %}
-          <button type="button" class="deck-example" data-instruction="Use Aptos 28 pt for all slide titles.">Title fonts</button>
-          <button type="button" class="deck-example" data-instruction="Center the titles on slides 1 and 2.">Title alignment</button>
-          <button type="button" class="deck-example" data-instruction="Set the body text to 18 pt throughout the deck.">Body text size</button>
+          <button type="button" class="deck-example" data-instruction="Rewrite dense paragraphs into clear, concise presentation text. Keep the facts and theme.">Clarify wording</button>
+          <button type="button" class="deck-example" data-instruction="Turn structured comparisons into editable tables where they fit. Keep all source figures and labels.">Use tables where helpful</button>
+          <button type="button" class="deck-example" data-instruction="Use Aptos Display 32 pt bold for slide titles. Preserve the rest of the design.">Polish titles</button>
           {% endif %}
         </div>
         {% if is_update %}
@@ -73,12 +79,13 @@
         {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Remove reference</button>{% endif %}
         {% endif %}
         <div class="deck-form-actions">
-          <p>{% if is_update %}Uses one AI chat message on success.{% else %}Using a written instruction uses one AI chat message on success.{% endif %} Your original stays in place.</p>
+          <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}Uses one AI chat message on success. Your original stays in place.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>
           {% if workspace_product != 'updater' %}
-          <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Apply formatting{% endif %}</button>
+          <button class="deck-primary" type="submit">{% if is_update %}Update deck{% else %}Improve slides{% endif %}</button>
           {% endif %}
         </div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
+        {% if not is_update %}<progress class="deck-fix-progress" max="100" aria-label="PPT Fixer job progress" hidden></progress>{% endif %}
         {% if draft %}<p data-deck-draft-status class="help" role="status" hidden></p>{% endif %}
         <a class="deck-secondary" id="deck-editor-signin" href="{{ suite_login if workspace_product else '/auth/login?return_to=%2Fauth%2Fpopup-complete' }}" target="_blank" rel="noopener" hidden>Sign in to NotePreso</a>
       </form>
@@ -92,12 +99,33 @@
       <div class="deck-review-empty" data-deck-empty>
         <span class="deck-review-mark" aria-hidden="true"><i></i><i></i></span>
         <strong>Before and after</strong>
-        <p>{% if is_update %}Review the text updated on each slide, then download the revised deck.{% else %}Review the font, size, or alignment changes by slide, then download your editable deck.{% endif %}</p>
+        <p>{% if is_update %}Review the text updated on each slide, then download the revised deck.{% else %}Compare slide previews and download the editable PowerPoint.{% endif %}</p>
       </div>
       <div id="deck-editor-result" class="deck-review-body" hidden>
         <p class="deck-review-summary" data-deck-summary></p>
+        {% if not is_update %}
+        <div data-fix-viewer hidden>
+          <label class="deck-field"><span>Preview slide</span><select aria-label="Preview slide" data-fix-slide></select></label>
+          <div class="deck-fix-comparison">
+            <figure><figcaption>Before</figcaption><img data-fix-before alt="Original slide"><p data-fix-no-before hidden>Original preview unavailable.</p></figure>
+            <figure><figcaption>After</figcaption><img data-fix-after alt="Revised slide"></figure>
+          </div>
+          <p class="help" data-fix-preview-caption></p>
+        </div>
+        {% endif %}
         <div id="deck-changes" class="deck-change-list"></div>
       </div>
     </section>
   </div>
+  {% if not is_update %}
+  <section class="deck-panel deck-fix-history" aria-labelledby="deck-fix-history-title">
+    <div class="deck-panel-head"><h3 id="deck-fix-history-title">Recent Fixer jobs</h3></div>
+    <div class="deck-review-body">
+      <p class="help">Jobs appear for up to 7 days. Download results you want to keep.</p>
+      <p class="help" role="status" data-fix-history-status></p>
+      <div class="deck-change-list" data-fix-history-list></div>
+      <button type="button" class="deck-secondary" data-fix-history-more hidden>Load more jobs</button>
+    </div>
+  </section>
+  {% endif %}
 </div>

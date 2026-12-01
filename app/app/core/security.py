@@ -14,6 +14,7 @@ def validate_pptx_package(
     max_entries: int,
     max_uncompressed_bytes: int,
     allow_embedded_objects: bool = True,
+    allow_missing_root_relationship: bool = False,
 ) -> None:
     """Validate basic PPTX/ZIP structure without trusting MIME type or filename alone."""
     if path.suffix.lower() != ".pptx":
@@ -23,6 +24,8 @@ def validate_pptx_package(
         raise UploadValidationError("The uploaded file is not a valid PPTX package.")
 
     required = {"[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"}
+    if allow_missing_root_relationship:
+        required.remove("_rels/.rels")
     total_uncompressed = 0
 
     with zipfile.ZipFile(path) as archive:

@@ -69,16 +69,21 @@ ALIGNMENTS = {
 
 def format_deck(path: Path, plan) -> EditedDeck:
     deck = open_deck(path)
-    count = len(deck.slides)
-    if any(number > count for op in plan.edits for number in op.slides):
-        raise EditError("The instruction refers to a slide outside this deck.")
     result = EditedDeck(io.BytesIO())
+    apply_formatting(deck, plan.edits, result)
+    return save_deck(deck, result)
+
+
+def apply_formatting(deck, edits, result: EditedDeck) -> None:
+    count = len(deck.slides)
+    if any(number > count for op in edits for number in op.slides):
+        raise EditError("The instruction refers to a slide outside this deck.")
     labels = {value: name for name, value in ALIGNMENTS.items()}
 
     for number, slide in enumerate(deck.slides, start=1):
         title = slide.shapes.title
         title_id = title.shape_id if title is not None else None
-        operations = [op for op in plan.edits if not op.slides or number in op.slides]
+        operations = [op for op in edits if not op.slides or number in op.slides]
         if not operations:
             continue
         for shape, frame in text_frames(slide.shapes):
@@ -97,7 +102,7 @@ def format_deck(path: Path, plan) -> EditedDeck:
                 settings = {}
                 for op in applicable:
                     settings.update({
-                        field: value for field in ("font", "size", "alignment")
+                        field: value for field in ("font", "size", "alignment", "bold")
                         if (value := getattr(op, field)) is not None
                     })
                 before, after = [], []
@@ -125,7 +130,12 @@ def format_deck(path: Path, plan) -> EditedDeck:
                         ))
                         paragraph.alignment = value
                         after.append("Alignment: " + settings["alignment"])
+                if "bold" in settings and runs and any(run.font.bold != settings["bold"] for run in runs):
+                    weights = {None: "Theme", True: "Bold", False: "Regular"}
+                    before.append("Weight: " + ", ".join(sorted({weights[run.font.bold] for run in runs})))
+                    for run in runs:
+                        run.font.bold = settings["bold"]
+                    after.append("Weight: " + weights[settings["bold"]])
                 if after:
                     excerpt = paragraph.text[:135]
                     result.record(number, excerpt + "\n" + " · ".join(before), excerpt + "\n" + " · ".join(after))
-    return save_deck(deck, result)
