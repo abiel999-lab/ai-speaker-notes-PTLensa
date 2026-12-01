@@ -66,17 +66,17 @@
         {% if is_update %}
         <div class="deck-options">
           <label class="deck-field">
-            <span>Reference file <small>Optional</small></span>
-            <input name="attachment" type="file" accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
+            <span>Reference files <small>Optional</small></span>
+            <input name="attachment" type="file" multiple accept=".xlsx,.csv,.pdf,.docx,.txt,.md">
             {% if draft %}<small data-deck-restored-reference hidden></small>{% endif %}
-            <small>Excel, CSV, PDF, Word, TXT or Markdown · 10 MB</small>
+            <small>Excel, CSV, PDF, Word, TXT or Markdown · up to 5 files, 50 MB total</small>
           </label>
           <label class="deck-field">
             <span>Output language</span>
             <select name="language"><option value="">Follow deck language</option>{% include "speaker_note_languages.html" %}</select>
           </label>
         </div>
-        {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Remove reference</button>{% endif %}
+        {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Clear references</button>{% endif %}
         {% endif %}
         <div class="deck-form-actions">
           <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}Uses one AI chat message on success. Your original stays in place.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>

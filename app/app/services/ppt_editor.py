@@ -39,12 +39,12 @@ def open_deck(path: Path):
     return deck
 
 
-def save_deck(deck, result: EditedDeck) -> EditedDeck:
+def save_deck(deck, result: EditedDeck, *, max_mb: int = 40) -> EditedDeck:
     if not result.total_changes:
         raise EditError("No matching edits were found. Try describing the text or slide more specifically.")
     deck.save(result.file)
-    if result.file.tell() > 40 * 1024 * 1024:
-        raise EditError("The updated PowerPoint exceeds the 40 MB download limit.")
+    if result.file.tell() > max_mb * 1024 * 1024:
+        raise EditError(f"The updated PowerPoint exceeds the {max_mb} MB download limit.")
     result.file.seek(0)
     return result
 

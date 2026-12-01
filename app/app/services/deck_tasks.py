@@ -88,7 +88,7 @@ def available(path: Path) -> bool:
                 finished_fixes.append((record["updated"], task))
         except FileNotFoundError:
             continue
-    budget = DISK_LIMIT - 96 * 1024 * 1024
+    budget = DISK_LIMIT - 165 * 1024 * 1024
     # Keep history metadata while releasing old binary artifacts under disk pressure.
     for _, task in sorted(finished_fixes):
         if total <= budget:

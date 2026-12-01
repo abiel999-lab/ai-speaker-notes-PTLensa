@@ -28,13 +28,13 @@ from app.services.chat import JobChatService
 from app.services.deck_ai import DeckAIError
 from app.services import deck_tasks
 from app.services.deck_update import update_deck
-from app.services.document_extract import DocumentError, MAX_BYTES
+from app.services.document_extract import DocumentError
 from app.services.ppt_editor import PPTX_TYPE, EditError, EditedDeck, open_deck
 from app.services.ppt_fixer import FormatEdit, fix_deck, improve_deck
 from app.services.ppt_normalizer import PowerPointNormalizationError, PowerPointNormalizer
 from app.services.ppt_renderer import LibreOfficeSlideRenderer
 from app.services.qa_prep import Questions, prepare_questions, slide_context
-from app.services.update_attachment import attachment_text
+from app.services.update_attachment import UPDATE_ATTACHMENT_BYTES, attachment_text
 
 router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
@@ -95,12 +95,12 @@ def ai_usage(request: Request, owner: str):
 
 
 @contextmanager
-def uploaded_pptx(request: Request, upload: UploadFile, *, repair: bool = False):
+def uploaded_pptx(request: Request, upload: UploadFile, *, repair: bool = False, update: bool = False):
     settings = request.app.state.settings
     suffix = Path(upload.filename or "").suffix.lower()
     if suffix != ".pptx" and not (repair and suffix == ".ppt"):
         raise HTTPException(422, "Choose a .pptx file to continue.")
-    limit = min(settings.max_upload_bytes, 30 * 1024 * 1024)
+    limit = min(settings.max_upload_bytes, (50 if update else 30) * 1024 * 1024)
     if upload.size is not None and upload.size > limit:
         raise HTTPException(413, f"Choose a PPTX up to {limit // (1024 * 1024)} MB.")
     with TemporaryDirectory(prefix="notepreso-deck-") as directory:
@@ -230,9 +230,9 @@ def update(
     owner, client, model = access(request, "update")
     if not instruction.strip():
         raise HTTPException(422, "Describe the update you want.")
-    with deck_slot(), uploaded_pptx(request, file) as path:
+    with deck_slot(), uploaded_pptx(request, file, update=True) as path:
         try:
-            text = attachment_text(attachment.filename or "", attachment.file.read(MAX_BYTES + 1)) if attachment else None
+            text = attachment_text(attachment.filename or "", attachment.file.read(UPDATE_ATTACHMENT_BYTES + 1)) if attachment else None
             with ai_usage(request, owner):
                 result = update_deck(path, client=client, model=model, instruction=instruction.strip(),
                                      language=language, attachment=text)
@@ -386,12 +386,16 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
         elif kind == "fix":
             process_fix(request, owner, path, record, options, service)
         else:
-            attachment = path / "attachment"
-            text = attachment_text(options["attachment_name"], attachment.read_bytes()) if attachment.exists() else None
+            names = options["attachment_names"]
+            sources = [(f"Reference {index + 1}: {name}\n" if len(names) > 1 else "") + attachment_text(name, (path / f"attachment-{index}").read_bytes())
+                       for index, name in enumerate(names)]
+            budget = 24_000 // max(1, len(sources))
+            excerpt = "\n\n".join(source[:budget] for source in sources)
             with ai_usage(request, owner):
                 edited = update_deck(
                     path_to_deck, client=service.client, model=service.settings.openai_chat_model,
-                    instruction=options["instruction"], language=options["language"], attachment=text,
+                    instruction=options["instruction"], language=options["language"],
+                    attachment="\n\n".join(sources) or None, attachment_excerpt=excerpt or None,
                 )
                 save_output(edited, path / "result.pptx")
             record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
@@ -404,7 +408,8 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
     finally:
         try:
             (path / options["input_name"]).unlink(missing_ok=True)
-            (path / "attachment").unlink(missing_ok=True)
+            for attachment_path in path.glob("attachment-*"):
+                attachment_path.unlink(missing_ok=True)
             if record["status"] != "completed":
                 (path / "result.pptx").unlink(missing_ok=True)
             record["updated"] = time.time()
@@ -418,7 +423,7 @@ def start_task(
     request: Request, kind: Tool, task_id: UUID,
     file: UploadFile | None = File(None), job_id: UUID | None = Form(None),
     instruction: str = Form("", max_length=2000), language: Language | None = Form(None),
-    attachment: UploadFile | None = File(None),
+    attachment: list[UploadFile] | None = File(None),
     audience: Literal["general", "technical", "executive", "classroom"] = Form("general"),
     count: int = Form(5, ge=3, le=8), focus: str = Form("", max_length=240),
     model: QAModel | None = Form(None),
@@ -478,14 +483,26 @@ def start_task(
         except FileExistsError:
             raise HTTPException(409, "This submission already exists. Check its status.") from None
         if file is not None:
-            with uploaded_pptx(request, file, repair=fix_mode == "repair") as staged:
+            with uploaded_pptx(request, file, repair=fix_mode == "repair", update=kind == "update") as staged:
                 input_name = staged.name
                 shutil.move(staged, path / input_name)
-        if attachment is not None:
-            data = attachment.file.read(MAX_BYTES + 1)
-            if not data or len(data) > MAX_BYTES:
-                raise HTTPException(413, "Choose a non-empty attachment up to 10 MB.")
-            (path / "attachment").write_bytes(data)
+        names = []
+        remaining = UPDATE_ATTACHMENT_BYTES
+        if len(attachment or []) > 5:
+            raise HTTPException(422, "Choose up to five reference files.")
+        for index, reference in enumerate(attachment or []):
+            if reference.size is not None and reference.size > remaining:
+                raise HTTPException(413, "Reference files may total up to 50 MB.")
+            target = path / f"attachment-{index}"
+            with target.open("wb") as output:
+                while chunk := reference.file.read(min(1024 * 1024, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise HTTPException(413, "Reference files may total up to 50 MB.")
+                    output.write(chunk)
+            if not target.stat().st_size:
+                raise HTTPException(422, "Reference files must not be empty.")
+            names.append(Path(reference.filename or "").name)
         record = {
             "id": str(task_id), "kind": kind, "status": "processing",
             "filename": Path(file.filename or "presentation.pptx").name if file else source_job.original_filename,
@@ -501,7 +518,7 @@ def start_task(
         options = dict(
             job_id=job_id, instruction=instruction, language=language, formatting=formatting,
             fix_mode=fix_mode, slides=selected_slides, input_name=input_name,
-            attachment_name=(attachment.filename or "") if attachment else "",
+            attachment_names=names,
             audience=audience, count=count, focus=focus.strip(),
         )
         _worker.submit(finish_task, request, owner, path, record.copy(), options)

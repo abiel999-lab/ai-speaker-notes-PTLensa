@@ -679,7 +679,7 @@ def deck_tool_page(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="deck_tool.html",
-        context={"tool": "fix" if fixer else "update", "upload_mb": min(settings.max_upload_mb, 30),
+        context={"tool": "fix" if fixer else "update", "upload_mb": min(settings.max_upload_mb, 30 if fixer else 50),
                  "workspace_product": origin_product, "draft": draft, "suite_login": suite_login,
                  "draft_owner": identity.owner_key if identity else ""},
     )

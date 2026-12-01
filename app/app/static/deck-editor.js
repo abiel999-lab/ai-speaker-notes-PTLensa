@@ -47,7 +47,7 @@
     let draftStore;
     let loadingDraft = Boolean(scope);
     let pendingHandoff;
-    let reference = null;
+    let references = [];
     let selected = null;
     const isFix = kind === 'fix';
     const mode = form.elements.fix_mode;
@@ -170,10 +170,10 @@
     }
 
     function setReference(next, restored = false) {
-      reference = next || null;
-      referenceLabel.hidden = !restored || !reference;
-      referenceLabel.textContent = reference ? 'Selected reference: ' + reference.name : '';
-      removeReference.hidden = !reference;
+      references = Array.isArray(next) ? next : next ? [next] : [];
+      referenceLabel.hidden = !references.length;
+      referenceLabel.textContent = references.map(file => file.name).join(', ');
+      removeReference.hidden = !references.length;
     }
 
     function show(message, state) {
@@ -342,7 +342,10 @@
       }
       const body = new FormData(form);
       body.set('file', selected);
-      if (scope && reference) body.set('attachment', reference);
+      if (scope) {
+        body.delete('attachment');
+        references.forEach(reference => body.append('attachment', reference));
+      }
       for (const field of ['language', 'font', 'size', 'alignment']) {
         if (!body.get(field)) body.delete(field);
       }
@@ -350,10 +353,11 @@
         show('Choose a font or text size to apply.', 'error');
         return;
       }
-      const attachment = body.get('attachment');
-      if (!attachment?.size) body.delete('attachment');
-      if (attachment?.size > 10 * 1024 ** 2) {
-        show('Choose a reference file up to 10 MB.', 'error');
+      const attachments = body.getAll('attachment').filter(file => file.size);
+      body.delete('attachment');
+      attachments.forEach(file => body.append('attachment', file));
+      if (attachments.length > 5 || attachments.reduce((total, file) => total + file.size, 0) > 50 * 1024 ** 2) {
+        show('Choose up to five reference files totaling at most 50 MB.', 'error');
         return;
       }
       await work(async onStatus => {
@@ -394,8 +398,10 @@
       form.elements.instruction.addEventListener('input', saveFields);
       form.elements.language.addEventListener('change', saveFields);
       form.elements.attachment.addEventListener('change', () => {
-        setReference(form.elements.attachment.files[0]);
-        saveDraft('reference', reference?.size <= 10 * 1024 ** 2 ? reference : null);
+        setReference([...form.elements.attachment.files]);
+        if (references.length <= 5 && references.reduce((total, file) => total + file.size, 0) <= 50 * 1024 ** 2) {
+          saveDraft('reference', references);
+        }
       });
       removeReference.addEventListener('click', () => {
         form.elements.attachment.value = '';

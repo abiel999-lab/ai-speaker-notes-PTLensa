@@ -72,6 +72,7 @@ def updater():
         {notes_proxy(host)}
     }}
     location ~ ^/api/v1/deck-tools/update(?:/|$) {{
+        client_max_body_size 105m;
         {notes_proxy(host)}
     }}
     location ~ ^/static/(?:deck-editor\\.js|deck-jobs\\.js|deck-handoff\\.js|deck-tools\\.css|app\\.css|suite-auth\\.js|notepreso-brand-v2\\.png|notepreso-favicon-original\\.png)$ {{

@@ -123,7 +123,7 @@ def _pages(text):
         text = text[len(window):]
 
 
-def update_deck(path, *, client, model, instruction, language, attachment):
+def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None):
     deck = open_deck(path)
     plan = generate_json(
         client, model=model, schema=UpdatePlan,
@@ -139,7 +139,7 @@ def update_deck(path, *, client, model, instruction, language, attachment):
             "return empty operations with copy_attachment false."
         ),
         data={"instruction": instruction, "output_language": language, "slides": _context(deck),
-              "attachment_excerpt": attachment[:24_000] if attachment else None,
+              "attachment_excerpt": attachment_excerpt or (attachment[:24_000] if attachment else None),
               "attachment_truncated": bool(attachment and len(attachment) > 24_000)},
         max_output_tokens=5000,
     )
@@ -170,4 +170,4 @@ def update_deck(path, *, client, model, instruction, language, attachment):
         ((f"Appendix {index}", page) for index, page in enumerate(copies, 1)),
     ):
         _add_slide(deck, title, text, result)
-    return save_deck(deck, result)
+    return save_deck(deck, result, max_mb=65)

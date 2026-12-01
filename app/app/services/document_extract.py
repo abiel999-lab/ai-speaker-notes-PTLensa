@@ -5,9 +5,9 @@ MAX_BYTES=10*1024*1024
 from app.domain.models import MAX_REFERENCE_TEXT
 MAX_TEXT=MAX_REFERENCE_TEXT
 class DocumentError(ValueError):pass
-def extract_document(filename:str,data:bytes,*,compact_pdf_spacing:bool=False):
+def extract_document(filename:str,data:bytes,*,compact_pdf_spacing:bool=False,max_bytes:int=MAX_BYTES):
  suffix=PurePath(filename).suffix.lower()
- if not data or len(data)>MAX_BYTES:raise DocumentError('DOCUMENT_SIZE_LIMIT')
+ if not data or len(data)>max_bytes:raise DocumentError('DOCUMENT_SIZE_LIMIT')
  if suffix not in {'.pdf','.docx','.txt','.md'}:raise DocumentError('DOCUMENT_TYPE')
  pages=[]
  if suffix in {'.txt','.md'}:

@@ -427,3 +427,17 @@ def test_repair_rebuilds_missing_package_relationship_without_losing_notes(servi
     assert recovered.slides[0].notes_slide.notes_text_frame.text == "Final sales were confirmed."
     assert recovered.slides[1].element.get("show") == "0"
     assert not model.calls and quota.used == 0
+
+def test_update_job_accepts_multiple_references(service, presentation):
+    client, headers, _, model, _ = service
+    model.answers = [{"replacements": [{"slide": 1, "old": "October report", "new": "November report"}],
+                      "add_slides": [], "copy_attachment": False}]
+    url = "/api/v1/deck-tools/update/jobs/" + str(uuid4())
+    files = list(files_for(presentation).items()) + [
+        ("attachment", ("sales.csv", b"sales,12")),
+        ("attachment", ("minutes.txt", b"Use the November report")),
+    ]
+    assert client.post(url, files=files, data={"instruction":"Update the report title"}, headers=headers).status_code == 202
+    assert wait_for_job(client, url)["status"] == "completed"
+    assert "sales,12" in model.calls[0]["input"] and "Use the November report" in model.calls[0]["input"]
+    assert client.get(url + "/download").status_code == 200

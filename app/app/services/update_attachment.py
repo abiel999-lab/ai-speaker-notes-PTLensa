@@ -10,6 +10,8 @@ from lxml import etree
 
 from app.services.document_extract import DocumentError, MAX_BYTES, MAX_TEXT, extract_document
 
+UPDATE_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
@@ -85,15 +87,15 @@ def _extract_workbook(data: bytes) -> str:
 
 
 def attachment_text(filename: str, data: bytes) -> str:
-    if not data or len(data) > MAX_BYTES:
-        raise DocumentError("Choose a non-empty attachment up to 10 MB.")
+    if not data or len(data) > UPDATE_ATTACHMENT_BYTES:
+        raise DocumentError("Choose a non-empty attachment up to 50 MB.")
     suffix = Path(filename).suffix.lower()
     if suffix == ".xlsx":
         return _extract_workbook(data)
     if suffix == ".csv":
         filename = "attachment.txt"
     try:
-        return extract_document(filename, data, compact_pdf_spacing=True)["text"]
+        return extract_document(filename, data, compact_pdf_spacing=True, max_bytes=UPDATE_ATTACHMENT_BYTES)["text"]
     except DocumentError as exc:
         raise DocumentError(
             "The attachment could not be read. Use a readable PDF, DOCX, XLSX, UTF-8 CSV, TXT or Markdown."
