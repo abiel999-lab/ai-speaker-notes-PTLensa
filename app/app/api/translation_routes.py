@@ -65,6 +65,8 @@ def connect(request:Request,state:str=''):
  if identity is None:return RedirectResponse('/auth/login?return_to='+quote('/auth/translation/connect?state='+state,safe=''),status_code=303)
  try:subject=str(UUID(identity.owner_key))
  except ValueError:raise HTTPException(403,'Sign in with your NotePreso account')
+ if request.app.state.entitlements.account_snapshot(subject)['plan']!='pro':
+  return RedirectResponse('https://notepreso.com/pricing',status_code=303,headers={'Cache-Control':'no-store'})
  return RedirectResponse('https://translation.notepreso.com/#ticket='+ticket(request,subject,state),status_code=303,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
 @router.post('/api/internal/translation/v1/{action}')
 async def translation_action(action:str,request:Request):

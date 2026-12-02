@@ -191,7 +191,7 @@ def home(request:Request):
  who=request.state.identity
  if not who:
   if request.cookies.get(SIGNED_OUT_COOKIE):
-   return HTMLResponse((Path(__file__).parent/'access.html').read_text(encoding='utf-8'))
+   return login()
   # SSO returns a ticket in the fragment. Complete it before checking access.
   state=LOGIN.parse(request.cookies.get(LOGIN_COOKIE))
   if state:

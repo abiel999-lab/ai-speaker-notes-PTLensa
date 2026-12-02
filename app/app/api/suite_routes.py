@@ -16,6 +16,7 @@ from app.core.auth import COOKIE_NAME, request_identity
 
 router = APIRouter(include_in_schema=False)
 NOTES = "https://notepreso.com"
+PRICING = NOTES + "/pricing"
 FIXER = "https://fixer.notepreso.com"
 PRESENTATION = "https://presentation.notepreso.com"
 TARGETS = {"fixer": FIXER, "updater": PRESENTATION}
@@ -90,6 +91,9 @@ def connect(request: Request, product: str, state: str):
     if identity is None:
         path = "/auth/suite/connect?" + urlencode({"product": product, "state": state})
         return RedirectResponse("/auth/login?return_to=" + quote(path, safe=""), status_code=303)
+    if product == "fixer" and flow[1] != "/how-to":
+        if request.app.state.entitlements.account_snapshot(identity.owner_key)["plan"] != "pro":
+            return RedirectResponse(PRICING, status_code=303, headers={"Cache-Control": "no-store"})
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         raise HTTPException(401, "Sign in with your NotePreso account.")

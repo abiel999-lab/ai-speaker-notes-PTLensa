@@ -66,9 +66,17 @@ def tool_origin(request: Request, kind: str) -> None:
     _reject_cross_site_browser_request(request)
 
 
-def access(request: Request, kind: str):
+def tool_identity(request: Request, kind: str, *, mutate: bool = False):
     tool_origin(request, kind)
-    identity = _require_api_access(request, mutate=True)
+    identity = _require_api_access(request, mutate=mutate)
+    if kind == "fix" and request.app.state.settings.auth_enabled:
+        if request.app.state.entitlements.account_snapshot(identity.owner_key)["plan"] != "pro":
+            raise HTTPException(402, "PPT Fixer requires an active Pro subscription.")
+    return identity
+
+
+def access(request: Request, kind: str):
+    identity = tool_identity(request, kind, mutate=True)
     service = request.app.state.chat_service
     if not service or service.client is None:
         raise HTTPException(503, "Deck AI is temporarily unavailable.")
@@ -458,8 +466,7 @@ def start_task(
     draft: str = Form("", max_length=36),
     generate_images: bool = Form(False),
 ):
-    tool_origin(request, kind)
-    identity = _require_api_access(request, mutate=True)
+    identity = tool_identity(request, kind, mutate=True)
     owner = identity.owner_key
     path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
     existing = deck_tasks.read(path)
@@ -477,7 +484,7 @@ def start_task(
         raise HTTPException(422, "Model selection in PPT Fixer is available for Improve slides.")
     if draft and (kind != "update" or not UPDATE_DRAFT.fullmatch(draft)):
         raise HTTPException(422, "Invalid PowerPoint update draft.")
-    if (fix_mode or (kind == "update" and model)) and request.app.state.settings.auth_enabled:
+    if kind == "update" and model and request.app.state.settings.auth_enabled:
         if request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro":
             raise HTTPException(402, "This feature requires an active Pro subscription.")
     instruction = instruction.strip()
@@ -563,8 +570,7 @@ def start_task(
 
 
 def owned_task(request: Request, kind: Tool, task_id: UUID):
-    tool_origin(request, kind)
-    owner = _require_api_access(request).owner_key
+    owner = tool_identity(request, kind).owner_key
     path = deck_tasks.task_path(request.app.state.settings.storage_dir, owner, task_id)
     record = deck_tasks.read(path)
     if not record or record["kind"] != kind:
@@ -574,8 +580,7 @@ def owned_task(request: Request, kind: Tool, task_id: UUID):
 
 @router.get("/{kind}/jobs")
 def recent_tasks(request: Request, kind: Tool, offset: int = Query(0, ge=0)):
-    tool_origin(request, kind)
-    owner = _require_api_access(request).owner_key
+    owner = tool_identity(request, kind).owner_key
     jobs, has_more = deck_tasks.recent_jobs(request.app.state.settings.storage_dir, owner, kind, offset=offset, limit=25)
     return JSONResponse({"jobs": jobs, "has_more": has_more}, headers={"Cache-Control": "private, no-store"})
 

@@ -18,6 +18,11 @@ class AccessTests(unittest.TestCase):
  def test_guest_cannot_upload_read_or_download(self):
   r=self.client.get('/',follow_redirects=False);self.assertEqual(r.status_code,303);self.assertTrue(r.headers['location'].startswith('https://notepreso.com/auth/translation/connect'))
   for method,url in [('get','/api/jobs'),('get','/api/jobs/'+self.owner+'/result'),('post','/api/jobs')]:self.assertEqual(getattr(self.client,method)(url).status_code,401)
+ def test_previous_sign_out_still_checks_the_current_notes_account(self):
+  self.client.cookies.set(m.SIGNED_OUT_COOKIE,'1')
+  r=self.client.get('/',follow_redirects=False)
+  self.assertEqual(r.status_code,303)
+  self.assertTrue(r.headers['location'].startswith('https://notepreso.com/auth/translation/connect?state='))
  def test_free_has_no_workspace_upload_or_download(self):
   self.plan='free';who=self.login()
   r=self.client.get('/',follow_redirects=False);self.assertEqual(r.status_code,303);self.assertEqual(r.headers['location'],'https://notepreso.com/pricing')

@@ -494,3 +494,51 @@ def test_powerpoint_update_appends_themed_slide_with_image_table_and_private_his
     with TestClient(app, cookies={COOKIE_NAME:bob}) as other:
         assert not other.get(base).json()["jobs"]
         assert other.get(url + "/preview/after/3").status_code == 404
+
+def test_free_fixer_rejects_current_and_legacy_requests(service, presentation, monkeypatch):
+    client, headers, _, _, quota = service
+    monkeypatch.setattr(quota, "account_snapshot", lambda owner: {"plan":"free"})
+    base = "/api/v1/deck-tools/fix"
+    assert client.get(base + "/jobs").status_code == 402
+    assert client.get(base + "/jobs/" + str(uuid4()) + "/download").status_code == 402
+    assert client.post(base, files=files_for(presentation), data={"instruction":"Change fonts"}, headers=headers).status_code == 402
+    assert client.post(base + "/jobs/" + str(uuid4()), files=files_for(presentation), data={"font":"Aptos"}, headers=headers).status_code == 402
+
+
+def test_free_account_redirects_before_entering_fixer_or_translation(monkeypatch):
+    from app import main
+    from app.api import suite_routes, translation_routes
+
+    owner = str(uuid4())
+    pricing = "https://notepreso.com/pricing"
+    state = "a" * 43
+    app = FastAPI()
+    app.include_router(suite_routes.router)
+    app.include_router(translation_routes.router)
+    app.add_api_route("/_notepreso/fixer", main.deck_tool_page, methods=["GET"])
+    settings = Settings(auth_enabled=True)
+    monkeypatch.setattr(main, "settings", settings)
+    app.state.settings = settings
+    app.state.session_manager = SessionManager("local-test-secret-for-session-signing")
+    app.state.suite_sessions = SimpleNamespace(
+        read=lambda *args: ["fixer", "/"], is_revoked=lambda *args: False,
+        issue=lambda *args: "local-handoff",
+    )
+    plan = {"plan":"free"}
+    app.state.entitlements = SimpleNamespace(account_snapshot=lambda subject: plan)
+    token, _ = app.state.session_manager.issue(owner, terms_version=settings.terms_version)
+    monkeypatch.setattr(translation_routes, "ticket", lambda *args: "local-ticket")
+    with TestClient(app, base_url="https://notepreso.com", cookies={COOKIE_NAME:token}) as client:
+        for path in (
+            "/auth/suite/connect?product=fixer&state=" + state,
+            "/auth/translation/connect?state=" + state,
+        ):
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == pricing
+        response = client.get("https://fixer.notepreso.com/_notepreso/fixer", follow_redirects=False)
+        assert response.headers["location"] == pricing
+        plan["plan"] = "pro"
+        assert client.get("https://fixer.notepreso.com/_notepreso/fixer").status_code == 200
+        assert client.get("/auth/translation/connect?state=" + state, follow_redirects=False).headers["location"].endswith("#ticket=local-ticket")
+        assert client.get("/auth/suite/connect?product=fixer&state=" + state, follow_redirects=False).headers["location"].startswith("https://fixer.notepreso.com/auth/suite/return")

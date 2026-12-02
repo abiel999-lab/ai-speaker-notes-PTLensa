@@ -21,7 +21,7 @@ from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
 from app.api.deck_tools import router as deck_tools_router
 from app.api.suite_routes import (
-    HANDOFF, RELOGIN_COOKIE, UPDATE_DRAFT, host_product, legacy_product_redirect,
+    HANDOFF, PRICING, RELOGIN_COOKIE, UPDATE_DRAFT, host_product, legacy_product_redirect,
     new_update_draft, router as suite_router, update_draft_path,
 )
 from app.core.suite_state import SuiteState
@@ -682,6 +682,9 @@ def deck_tool_page(request: Request):
             "/auth/login?return_to=" + target if settings.keycloak_enabled else "/login"
         )
         return RedirectResponse(login, status_code=303)
+    if fixer and settings.auth_enabled and identity is not None:
+        if request.app.state.entitlements.account_snapshot(identity.owner_key)["plan"] != "pro":
+            return RedirectResponse(PRICING, status_code=303, headers={"Cache-Control": "no-store"})
     return templates.TemplateResponse(
         request=request,
         name="deck_tool.html",
