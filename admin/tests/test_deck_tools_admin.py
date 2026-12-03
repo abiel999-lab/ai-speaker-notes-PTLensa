@@ -1,8 +1,11 @@
 import json
+import hashlib
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import FastAPI
+from sqlalchemy import create_engine, text
 from starlette.testclient import TestClient
 
 from app.api.admin_routes import browser_router, router
@@ -11,9 +14,10 @@ from app.core.config import Settings
 from app.core.deck_tools_admin import read_deck_tool_activity
 
 
-def write_job(root, kind, status="completed", age=0, **extra):
+def write_job(root, kind, status="completed", age=0, owner=None, **extra):
     job_id = str(uuid4())
-    task = root / ("a" * 24) / job_id
+    account = hashlib.sha256(owner.encode()).hexdigest()[:24] if owner else "a" * 24
+    task = root / account / job_id
     task.mkdir(parents=True)
     (task / "state.json").write_text(json.dumps({
         "kind": kind, "id": job_id, "status": status, "updated": time.time() - age, **extra
@@ -22,7 +26,7 @@ def write_job(root, kind, status="completed", age=0, **extra):
 
 
 def test_activity_reports_retained_metadata_and_filters_jobs(tmp_path):
-    job_id = write_job(tmp_path, "fix", mode="inspection", filename="private.pptx", questions=["private"])
+    job_id = write_job(tmp_path, "fix", mode="inspection", filename="deck.pptx", questions=["private"])
     write_job(tmp_path, "fix", status="processing", age=601, error="private diagnostic")
     write_job(tmp_path, "fix", status="processing", progress=45, model="gpt-6.1-terra")
     write_job(tmp_path, "fix", status="processing", age=7201)
@@ -43,10 +47,18 @@ def test_activity_reports_retained_metadata_and_filters_jobs(tmp_path):
 
 
 def test_deck_tools_admin_requires_role_and_renders_requested_pages(tmp_path):
-    write_job(tmp_path, "update")
+    write_job(tmp_path, "update", owner="other-account", filename="Deck.pptx")
+    write_job(tmp_path, "update", owner="admin-account", status="failed", error="sensitive raw message",
+              failure={"category": "HTTP_ERROR", "stage": "read_slides", "http_status": 422})
+    engine = create_engine(f"sqlite:///{tmp_path / 'accounts.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE users (subject TEXT, display_name TEXT, username TEXT)"))
+        conn.execute(text("INSERT INTO users VALUES ('other-account', 'Other User', 'other'), "
+                          "('admin-account', 'Administrator', 'tester')"))
     app = FastAPI()
     app.state.settings = Settings(auth_enabled=True, deck_tools_admin_path=tmp_path)
     app.state.session_manager = SessionManager("x" * 48)
+    app.state.data_db = SimpleNamespace(engine=engine)
     app.include_router(router)
     app.include_router(browser_router)
     endpoint = "/api/v1/admin/deck-tools/update"
@@ -58,7 +70,12 @@ def test_deck_tools_admin_requires_role_and_renders_requested_pages(tmp_path):
             assert client.get(endpoint).status_code == expected
         result = client.get(endpoint)
         assert result.headers["cache-control"] == "no-store"
-        assert result.json()["total"] == 1
+        assert result.json()["total"] == result.json()["accounts"] == 2
+        assert {job["account"] for job in result.json()["jobs"]} == {"Administrator", "Other User"}
+        failed = client.get(endpoint, params={"status": "failed"})
+        assert len(failed.json()["jobs"]) == 1
+        assert failed.json()["jobs"][0]["failure"] == {"code": "HTTP_ERROR", "stage": "read_slides", "http_status": 422}
+        assert "sensitive raw message" not in failed.text
         for page, kind in {"qa-prep": "qa", "ppt-fixer": "fix", "presentation-ai": "update"}.items():
             reply = client.get("/admin/" + page)
             assert reply.status_code == 200

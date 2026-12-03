@@ -19,13 +19,77 @@
     inspection: 'Inspection report', improve: 'Improve slides', format: 'Format text', repair: 'Recover PowerPoint',
     'gpt-6-luna': 'GPT-6 Luna', 'gpt-6.1-terra': 'GPT-6.1 Terra'
   };
+  const stages = {
+    setup: 'Setup', read_slides: 'Read slides', prepare_questions: 'Generate questions',
+    repair: 'Recover PowerPoint', edit_slides: 'Edit slides', read_references: 'Read references',
+    render_preview: 'Render preview',
+  };
+  const reasons = {
+    AI_REQUEST_FAILED: 'The AI request could not finish.',
+    AI_REQUEST: 'The AI request could not finish.',
+    AI_UNAVAILABLE: 'The AI service was unavailable.',
+    NO_SELECTABLE_TEXT: 'The presentation had no selectable slide text or notes.',
+    UNREADABLE_POWERPOINT: 'The PowerPoint could not be opened.',
+    RECOVERY_FAILED: 'The PowerPoint could not be recovered.',
+    INVALID_PPTX: 'The file was not a valid PPTX package.',
+    ARCHIVE_UNRECOVERABLE: 'Readable parts of the damaged archive did not form a presentation.',
+    SLIDE_RANGE_INVALID: 'The selected range was outside the presentation.',
+    NO_SAFE_CHANGES: 'No safe slide changes matched the request.',
+    NO_MATCHING_EDITS: 'No slide text matched the requested edit.',
+    NO_NEW_SLIDES: 'The update produced no new slides.',
+    EDIT_TIMEOUT: 'Slide editing timed out.',
+    INTERNAL_ERROR: 'The job stopped because of an internal error.',
+    PDF_PASSWORD_REQUIRED: 'The reference PDF requires a password.',
+    INVALID_PDF: 'The reference PDF could not be opened.',
+    INVALID_DOCX: 'The reference DOCX could not be opened.',
+    REFERENCE_NO_SELECTABLE_TEXT: 'The reference had no selectable text.',
+    REFERENCE_SIZE_LIMIT: 'The reference exceeded the size limit.',
+    REFERENCE_READ: 'The reference could not be read.',
+    SLIDE_EDIT: 'The slide operation could not finish.',
+    HTTP_ERROR: 'The job request failed.',
+    JOB_INTERRUPTED: 'The job stopped reporting progress before it finished.',
+    JOB_FAILED: 'The job failed. No detailed diagnostic was recorded.',
+  };
   let pending;
+  let shown;
+
+  function appendFailure(cell, job, open) {
+    if (!job.failure) {
+      cell.textContent = '—';
+      return;
+    }
+    const details = document.createElement('details');
+    details.className = 'deck-monitor-log';
+    details.dataset.jobId = job.id;
+    details.open = open;
+    const summary = document.createElement('summary');
+    summary.textContent = translate('View failure log');
+    const code = document.createElement('code');
+    code.textContent = job.failure.code;
+    const message = document.createElement('p');
+    message.textContent = translate(reasons[job.failure.code] || reasons.JOB_FAILED);
+    details.append(summary, code, message);
+    const context = [
+      job.failure.stage ? translate(stages[job.failure.stage]) : null,
+      job.failure.http_status ? 'HTTP ' + job.failure.http_status : null,
+    ].filter(Boolean);
+    if (context.length) {
+      const metadata = document.createElement('p');
+      metadata.textContent = context.join(' · ');
+      details.append(metadata);
+    }
+    cell.append(details);
+  }
 
   function renderRows(jobs, emptyMessage) {
+    const next = JSON.stringify([jobs, emptyMessage]);
+    if (next === shown) return;
+    shown = next;
+    const opened = new Set([...rows.querySelectorAll('details[open]')].map(item => item.dataset.jobId));
     if (!jobs.length) {
       const cell = document.createElement('td');
       cell.className = 'empty-cell';
-      cell.colSpan = kind === 'fix' ? 6 : 5;
+      cell.colSpan = kind === 'fix' ? 8 : 7;
       cell.textContent = translate(emptyMessage);
       const row = document.createElement('tr');
       row.append(cell);
@@ -34,8 +98,15 @@
     }
     rows.replaceChildren(...jobs.map(job => {
       const row = document.createElement('tr');
+      const source = row.insertCell();
+      source.className = 'deck-monitor-source';
+      source.textContent = job.filename || '—';
+      const id = document.createElement('span');
+      id.className = 'deck-monitor-job-id';
+      id.textContent = job.id;
+      source.append(id);
       const values = [
-        job.id,
+        job.account || [translate('Account unavailable'), job.account_ref].filter(Boolean).join(' · '),
         translate(job.interrupted ? 'Interrupted' : labels[job.status]),
         labels[job.model] || job.model || '—',
       ];
@@ -45,6 +116,7 @@
         const cell = row.insertCell();
         cell.textContent = value;
       }
+      appendFailure(row.insertCell(), job, opened.has(job.id));
       return row;
     }));
   }

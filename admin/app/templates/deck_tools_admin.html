@@ -14,7 +14,7 @@
   <div class="admin-section-title">
     <div>
       <h2 id="deck-monitor-title">{{ 'Update PowerPoint' if kind == 'update' else 'Job activity' }}</h2>
-      <p>Latest 100 matching jobs. Only job metadata is shown.</p>
+      <p>Monitoring across all accounts. Shows the latest 100 matching jobs.</p>
     </div>
     <button type="button" class="admin-primary-action" data-deck-refresh>Refresh</button>
   </div>
@@ -47,10 +47,10 @@
     </div>
     <div class="table-wrap">
       <table class="admin-table">
-        <thead><tr><th scope="col">Job ID</th><th scope="col">Status</th><th scope="col">AI model</th>
+        <thead><tr><th scope="col">PowerPoint</th><th scope="col">Account</th><th scope="col">Status</th><th scope="col">AI model</th>
           {% if kind == 'fix' %}<th scope="col">Operation</th>{% endif %}
-          <th scope="col">Progress</th><th scope="col">Last updated</th></tr></thead>
-        <tbody data-deck-rows><tr><td class="empty-cell" colspan="{{ 6 if kind == 'fix' else 5 }}">Loading…</td></tr></tbody>
+          <th scope="col">Progress</th><th scope="col">Last updated</th><th scope="col">Failure log</th></tr></thead>
+        <tbody data-deck-rows><tr><td class="empty-cell" colspan="{{ 8 if kind == 'fix' else 7 }}">Loading…</td></tr></tbody>
       </table>
     </div>
   </div>

@@ -394,6 +394,7 @@ def requested_slides(value: str) -> list[int]:
 
 
 def finish_task(request: Request, owner: str, path: Path, record: dict, options: dict) -> None:
+    stage = "setup"
     try:
         service = request.app.state.chat_service
         needs_ai = record["kind"] != "fix" or options["fix_mode"] == "improve" or (
@@ -405,7 +406,9 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
         path_to_deck = path / "input.pptx"
         kind = record["kind"]
         if kind == "qa":
+            stage = "read_slides"
             context = qa_context(request, path_to_deck, source_id)
+            stage = "prepare_questions"
             with ai_usage(request, owner):
                 result = prepare_questions(
                     service.client, record.get("model") or service.settings.openai_chat_model, context, options["language"],
@@ -413,6 +416,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                 )
             record["questions"] = result.model_dump()["items"]
         elif kind == "fix":
+            stage = "repair" if options["fix_mode"] == "repair" else "edit_slides"
             process_fix(request, owner, path, record, options, service)
         else:
             def progress(message, done=None, total=None):
@@ -421,12 +425,14 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
             names = options["attachment_names"]
             sources = []
             for index, name in enumerate(names):
+                stage = "read_references"
                 progress(f"Reading reference {index + 1} of {len(names)}…")
                 heading = f"Reference {index + 1}: {name}\n" if len(names) > 1 else ""
                 sources.append(heading + attachment_text(name, (path / f"attachment-{index}").read_bytes()))
             budget = 24_000 // max(1, len(sources))
             excerpt = "\n\n".join(source[:budget] for source in sources)
             modern = bool(record.get("model"))
+            stage = "edit_slides"
             with ExitStack() as guards:
                 if not modern:
                     guards.enter_context(ai_usage(request, owner))
@@ -440,6 +446,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                 )
                 save_output(edited, path / "result.pptx")
             if modern:
+                stage = "render_preview"
                 progress("Rendering your new PowerPoint slides…")
                 numbers = sorted({item["slide"] for item in edited.changes})
                 record["preview"] = render_fix_preview(request.app.state.settings, None, path / "result.pptx", numbers[:12])
@@ -447,11 +454,26 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                 record["warnings"] = edited.warnings
             record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
         record["status"] = "completed"
-    except (HTTPException, EditError, DocumentError, DeckAIError) as exc:
-        record.update(status="failed", error=exc.detail if isinstance(exc, HTTPException) else str(exc))
     except Exception as exc:
-        logger.error("deck_task_failed id=%s kind=%s type=%s", record["id"], record["kind"], type(exc).__name__)
-        record.update(status="failed", error="This job could not finish. Try submitting it again.")
+        category = "INTERNAL_ERROR"
+        http_status = None
+        if isinstance(exc, HTTPException):
+            category, error, http_status = "HTTP_ERROR", exc.detail, exc.status_code
+        elif isinstance(exc, (EditError, DocumentError, DeckAIError)):
+            if isinstance(exc, DeckAIError):
+                category = "AI_REQUEST"
+            elif isinstance(exc, DocumentError):
+                category = "REFERENCE_READ"
+            else:
+                category = "SLIDE_EDIT"
+            error = str(exc)
+        else:
+            error = "This job could not finish. Try submitting it again."
+        record.update(status="failed", error=error, failure={
+            "category": category, "http_status": http_status, "stage": stage,
+        })
+        logger.warning("deck_task_failed id=%s kind=%s stage=%s category=%s http_status=%s type=%s",
+                       record["id"], record["kind"], stage, category, http_status, type(exc).__name__)
     finally:
         try:
             (path / options["input_name"]).unlink(missing_ok=True)
@@ -603,7 +625,9 @@ def recent_tasks(request: Request, kind: Tool, offset: int = Query(0, ge=0)):
 
 @router.get("/{kind}/jobs/{task_id}")
 def task_status(request: Request, kind: Tool, task_id: UUID):
-    return JSONResponse(owned_task(request, kind, task_id)[1], headers={"Cache-Control": "private, no-store"})
+    _, record = owned_task(request, kind, task_id)
+    return JSONResponse({key: value for key, value in record.items() if key != "failure"},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{kind}/jobs/{task_id}/preview/{side}/{slide}")

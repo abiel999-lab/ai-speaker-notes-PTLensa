@@ -19,6 +19,7 @@ from app.api.deck_tools import router
 from app.core.auth import COOKIE_NAME, SessionManager
 from app.core.config import Settings
 from app.core.entitlements import PlanLimitError
+from app.services import deck_tasks
 from app.services.ppt_editor import PPTX_TYPE
 from app.services.ppt_parser import PptxParser
 from app.services.update_attachment import attachment_text
@@ -381,11 +382,17 @@ def test_improve_fixer_changes_pptx_uses_terra_and_keeps_review_private(service,
 
 
 def test_improve_fixer_refunds_when_proposed_rewrite_alters_figures(service, presentation):
-    client, headers, _, model, quota = service
+    client, headers, app, model, quota = service
     model.answers = [{"rewrites": [{"target": 1, "text": "Report for 2025"}]}]
     url = "/api/v1/deck-tools/fix/jobs/" + str(uuid4())
     assert client.post(url, data={"fix_mode": "improve"}, files=files_for(presentation), headers=headers).status_code == 202
-    assert wait_for_job(client, url)["status"] == "failed"
+    public_result = wait_for_job(client, url)
+    assert public_result["status"] == "failed"
+    assert "failure" not in public_result
+    path = deck_tasks.task_path(app.state.settings.storage_dir, "alice", url.rsplit("/", 1)[-1])
+    assert deck_tasks.read(path)["failure"] == {
+        "category": "SLIDE_EDIT", "http_status": None, "stage": "edit_slides",
+    }
     assert quota.used == 0
     assert client.get(url + "/download").status_code == 404
 

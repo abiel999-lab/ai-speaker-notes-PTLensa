@@ -5,6 +5,13 @@
 .deck-monitor-filter select { width: auto; }
 .deck-monitor-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; color: var(--admin-muted); font-size: 12px; }
 .deck-monitor .admin-table tbody tr { cursor: default; }
+.deck-monitor .admin-table { min-width: 980px; }
+.deck-monitor-source { max-width: 290px; overflow-wrap: anywhere; }
+.deck-monitor-job-id { display: block; margin-top: 4px; color: var(--admin-muted); font-size: 11px; }
+.deck-monitor-log { min-width: 160px; max-width: 290px; }
+.deck-monitor-log summary { cursor: pointer; color: var(--admin-ink); font-weight: 700; }
+.deck-monitor-log code { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+.deck-monitor-log p { margin: 6px 0 0; color: var(--admin-muted); }
 .admin-primary-action.deck-monitor-secondary { background: var(--admin-panel); color: var(--admin-ink); border: 1px solid var(--admin-line); box-shadow: none; }
 @media (max-width: 420px) {
   .admin-hero-actions:has(.deck-monitor-secondary) { flex-wrap: wrap; }

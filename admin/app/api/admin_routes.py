@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth_routes import admin_restart_token, begin_keycloak_admin_login
 from app.core.auth import is_admin_identity, request_identity, require_admin_identity, verify_csrf
-from app.core.deck_tools_admin import DeckJobStatus, DeckTool, read_deck_tool_activity
+from app.core.deck_tools_admin import DeckJobStatus, DeckTool, read_deck_tool_activity, resolve_deck_accounts
 from app.core.keycloak_admin import KeycloakAdminError, KeycloakUser
 from app.core.subscription_view import subscription_view
 from app.core.presentation_admin import fetch_presentation_admin_metrics
@@ -310,6 +310,17 @@ def admin_deck_tools_metrics(request: Request, kind: DeckTool, status: DeckJobSt
         data = read_deck_tool_activity(root, kind, status)
     except OSError:
         raise HTTPException(status_code=503, detail="Deck tool activity is unavailable.") from None
+    data_db = getattr(request.app.state, "data_db", None) or getattr(request.app.state, "db", None)
+    names = {}
+    if data_db is not None:
+        try:
+            names = resolve_deck_accounts(data_db.engine, {job["account_ref"] for job in data["jobs"]})
+        except SQLAlchemyError:
+            logger.warning("deck_tool_account_directory_unavailable")
+    for job in data["jobs"]:
+        account = job.pop("account_ref")
+        job["account"] = names.get(account)
+        job["account_ref"] = account[:12] if job["account"] is None else None
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
