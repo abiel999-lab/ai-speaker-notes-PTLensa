@@ -62,7 +62,8 @@
     const historyList = workspace.querySelector('[data-fix-history-list]');
     const historyStatus = workspace.querySelector('[data-fix-history-status]');
     const historyMore = workspace.querySelector('[data-fix-history-more]');
-    const fixModes = {improve: 'Improve slides', format: 'Apply formatting', repair: 'Recover PowerPoint'};
+    const fixModes = {improve: 'Improve slides', format: 'Apply formatting', repair: 'Recover PowerPoint',
+      inspection: 'Inspection report only'};
     let historyVersion = 0;
     let historyOffset = 0;
     let previewJob = null;
@@ -123,7 +124,7 @@
           const title = document.createElement('strong');
           title.textContent = job.filename;
           const meta = document.createElement('small');
-          const state = {processing:'Processing', completed:'Completed', failed:'Failed'}[job.status];
+          const state = {processing:'Processing', completed:job.mode === 'inspection' ? 'Report ready' : 'Completed', failed:'Failed'}[job.status];
           meta.textContent = [state, fixModes[job.mode], new Date(job.updated * 1000).toLocaleString(),
             job.artifacts_expired ? 'Download expired' : null].filter(Boolean).join(' · ');
           details.append(title, meta);
@@ -140,7 +141,7 @@
             const link = document.createElement('a');
             link.className = 'deck-secondary';
             link.href = jobs.path(kind, job.id) + '/download';
-            link.textContent = 'Download PPTX';
+            link.textContent = job.mode === 'inspection' ? 'Download inspection PPTX' : 'Download PPTX';
             actions.append(link);
           }
           row.append(details, actions);
@@ -285,11 +286,13 @@
     function ready(job) {
       showComparison(job.comparison);
       download.href = jobs.path(kind, job.id) + '/download';
+      download.textContent = job.mode === 'inspection' ? 'Download inspection PPTX' : 'Download PPTX';
       empty.hidden = true;
       download.hidden = Boolean(job.artifacts_expired);
       result.hidden = false;
       if (viewer) {
         if (job.mode === 'repair') summary.textContent = 'Recovered as a new PPTX. Review the slides before sharing.';
+        if (job.mode === 'inspection') summary.textContent = 'Inspection report only. No original slides were recovered.';
         if (job.artifacts_expired) summary.textContent += ' The downloadable file and previews have expired.';
         else if (job.preview?.length) {
           previewJob = job;
@@ -305,7 +308,7 @@
       }
       warnings.textContent = (job.warnings || []).join(' ');
       warnings.hidden = !warnings.textContent;
-      show(job.artifacts_expired ? 'Saved change summary opened.' :
+      show(job.artifacts_expired ? 'Saved change summary opened.' : job.mode === 'inspection' ? 'Inspection report ready.' :
         (job.filename || 'Your PowerPoint') + ' is ready to review.', 'success');
       workspace.querySelector('#comparison-title').focus();
     }

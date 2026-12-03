@@ -10,6 +10,43 @@ import zlib
 from pathlib import Path
 
 from pptx import Presentation
+from pptx.util import Pt
+
+
+def write_recovery_report(source: Path, output: Path) -> bool:
+    """Make a diagnostic copy only when the source contains recognizable PPTX parts."""
+    if source.suffix.lower() != ".pptx":
+        return False
+    try:
+        with zipfile.ZipFile(source) as archive:
+            parts = set(archive.namelist())
+    except zipfile.BadZipFile:
+        with source.open("rb") as incoming:
+            raw = incoming.read(30 * 1024**2 + 1)
+        if len(raw) > 30 * 1024**2 or b"PK\x03\x04" not in raw:
+            return False
+        recognized = ("[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml", "ppt/slides/slide")
+        parts = {name for name in recognized if name.encode() in raw}
+    if "ppt/presentation.xml" not in parts or not any(name.startswith("ppt/slides/slide") for name in parts):
+        return False
+
+    report = Presentation()
+    slide = report.slides.add_slide(report.slide_layouts[1])
+    slide.shapes.title.text = "PowerPoint recovery report"
+    frame = slide.placeholders[1].text_frame
+    lines = [
+        "PowerPoint presentation and slide records were detected in the source.",
+        "Fixer could not build a readable presentation from those records.",
+        "This inspection copy contains no recovered slides.",
+        "To restore the original content, use a backup, version history, or a fresh export.",
+    ]
+    for index, line in enumerate(lines):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.text = line
+        paragraph.font.size = Pt(20)
+        paragraph.space_after = Pt(10)
+    report.save(output)
+    return True
 
 
 SUPPORTED_POWERPOINT_EXTENSIONS = {

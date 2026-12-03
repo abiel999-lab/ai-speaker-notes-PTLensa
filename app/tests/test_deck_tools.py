@@ -543,21 +543,28 @@ def test_free_account_redirects_before_entering_fixer_or_translation(monkeypatch
         assert client.get("/auth/translation/connect?state=" + state, follow_redirects=False).headers["location"].endswith("#ticket=local-ticket")
         assert client.get("/auth/suite/connect?product=fixer&state=" + state, follow_redirects=False).headers["location"].startswith("https://fixer.notepreso.com/auth/suite/return")
 
-def test_fixer_rebuilds_truncated_zip_directory_and_records_failed_recovery(service, presentation, monkeypatch):
+def test_fixer_repairs_or_reports_on_damaged_pptx(service, presentation, monkeypatch):
     client, headers, _, _, quota = service
     monkeypatch.setattr("app.api.deck_tools.render_fix_preview", lambda *args: [])
     base = "/api/v1/deck-tools/fix/jobs/"
     start = presentation.find(b"PK\x01\x02")
     assert start > 0
-    for content, status in [(presentation[:start], "completed"), (b"BAD!" + presentation[4:start], "failed")]:
+    cases = [(presentation[:start], "repair"), (b"BAD!" + presentation[4:start], "inspection"), (b"random bytes", None)]
+    for content, mode in cases:
         url = base + str(uuid4())
         response = client.post(url, files=files_for(content), data={"fix_mode":"repair"}, headers=headers)
         assert response.status_code == 202
         record = wait_for_job(client, url)
-        assert record["status"] == status, record
-        if status == "completed":
-            output = Presentation(io.BytesIO(client.get(url + "/download").content))
+        if mode:
+            assert record["status"] == "completed" and record["mode"] == mode, record
+            response = client.get(url + "/download")
+            output = Presentation(io.BytesIO(response.content))
+        if mode == "repair":
             assert output.slides[0].notes_slide.notes_text_frame.text == "Final sales were confirmed."
+        elif mode == "inspection":
+            assert "inspection.pptx" in response.headers["content-disposition"]
+            assert "no recovered slides" in output.slides[0].placeholders[1].text
         else:
+            assert record["status"] == "failed"
             assert "readable parts" in record["error"]
     assert quota.used == 0

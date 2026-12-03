@@ -32,7 +32,7 @@ from app.services.deck_update import update_deck
 from app.services.document_extract import DocumentError
 from app.services.ppt_editor import PPTX_TYPE, EditError, EditedDeck, open_deck
 from app.services.ppt_fixer import FormatEdit, fix_deck, improve_deck
-from app.services.ppt_normalizer import PowerPointNormalizationError, PowerPointNormalizer
+from app.services.ppt_normalizer import PowerPointNormalizationError, PowerPointNormalizer, write_recovery_report
 from app.services.ppt_renderer import LibreOfficeSlideRenderer
 from app.services.qa_prep import Questions, prepare_questions, slide_context
 from app.services.update_attachment import UPDATE_ATTACHMENT_BYTES, attachment_text
@@ -337,12 +337,14 @@ def process_fix(request, owner, path, record, options, service):
             if output.stat().st_size > 40 * 1024 * 1024:
                 raise EditError("The repaired PowerPoint exceeds the 40 MB download limit.")
             numbers = list(range(1, len(open_deck(output).slides) + 1))
-        except PowerPointNormalizationError as exc:
-            if source.suffix == ".pptx" and not zipfile.is_zipfile(source):
-                raise EditError(str(exc)) from None
-            raise EditError("This PowerPoint could not be recovered. Try a backup or a fresh export.") from None
-        except UploadValidationError:
-            raise EditError("This PowerPoint could not be recovered. Try a backup or a fresh export.") from None
+        except (PowerPointNormalizationError, UploadValidationError) as exc:
+            if not write_recovery_report(source, output):
+                detail = str(exc) if isinstance(exc, PowerPointNormalizationError) and not zipfile.is_zipfile(source) else (
+                    "This PowerPoint could not be recovered. Try a backup or a fresh export."
+                )
+                raise EditError(detail) from None
+            record["mode"] = "inspection"
+            numbers = [1]
         comparison = {"items": [], "total": 0}
     else:
         if mode == "improve":
@@ -370,7 +372,7 @@ def process_fix(request, owner, path, record, options, service):
         numbers = sorted({item["slide"] for item in edited.changes})
     progress("Preparing the slide comparison…")
     if mode is not None:
-        record["preview"] = render_fix_preview(settings, source, output, numbers[:12])
+        record["preview"] = render_fix_preview(settings, None if record.get("mode") == "inspection" else source, output, numbers[:12])
         record["preview_total"] = len(numbers)
     record["comparison"] = comparison
 
@@ -636,6 +638,8 @@ def task_download(request: Request, kind: Tool, task_id: UUID):
     if record["status"] != "completed" or not output.is_file():
         raise HTTPException(404, "The result is not available.")
     filename = Path(record["filename"]).stem
-    suffix = {"improve": "improved", "repair": "recovered"}.get(record.get("mode"), "formatted") if kind == "fix" else "updated"
+    suffix = {"improve": "improved", "repair": "recovered", "inspection": "inspection"}.get(
+        record.get("mode"), "formatted",
+    ) if kind == "fix" else "updated"
     return FileResponse(output, media_type=PPTX_TYPE, filename=f"{filename}-{suffix}.pptx",
                         headers={"Cache-Control": "private, no-store"})
