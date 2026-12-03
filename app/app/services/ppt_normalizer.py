@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 from pptx import Presentation
@@ -134,7 +136,22 @@ class PowerPointNormalizer:
 
         self._verify_openable(output)
 
-    def recover(self, source: Path, output: Path) -> None:
+    def recover(self, source: Path, output: Path, *, validate_package=None) -> None:
+        if source.suffix.lower() == ".pptx" and not zipfile.is_zipfile(source):
+            with tempfile.TemporaryDirectory(prefix="notepreso-rebuild-") as directory:
+                rebuilt = Path(directory) / "rebuilt.pptx"
+                try:
+                    self._rebuild_zip_directory(source, rebuilt)
+                    if validate_package:
+                        validate_package(rebuilt)
+                    self._verify_openable(rebuilt)
+                except (ValueError, OSError, RuntimeError, zlib.error) as exc:
+                    raise PowerPointNormalizationError(
+                        "The PPTX archive is damaged and its readable parts do not form a presentation. "
+                        "Try an earlier version or export a fresh copy."
+                    ) from exc
+                shutil.copyfile(rebuilt, output)
+                return
         if source.suffix.lower() == ".pptx" and zipfile.is_zipfile(source):
             try:
                 with zipfile.ZipFile(source) as original:
@@ -154,6 +171,42 @@ class PowerPointNormalizer:
             except (OSError, RuntimeError, zipfile.BadZipFile):
                 output.unlink(missing_ok=True)
         self.normalize(source, output, reexport=True)
+
+    @staticmethod
+    def _rebuild_zip_directory(source: Path, output: Path) -> None:
+        # Recover contiguous ZIP entries with complete local headers and verified checksums.
+        # Stream no filenames onto disk. Rebuild the ZIP as a single bounded package.
+        total = 0
+        names = set()
+        with source.open("rb") as incoming, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as repaired:
+            while incoming.read(4) == b"PK\x03\x04":
+                header = incoming.read(26)
+                if len(header) != 26:
+                    raise ValueError("Incomplete local ZIP header")
+                _, flags, method, _, _, crc, size, length, name_size, extra = struct.unpack("<5H3I2H", header)
+                if flags & ~0x806 or method not in (0, 8) or size > 30 * 1024**2:
+                    raise ValueError("Unsupported ZIP entry")
+                total += length
+                if total > 150 * 1024**2 or len(names) >= 5000:
+                    raise ValueError("ZIP recovery limit exceeded")
+                name = incoming.read(name_size).decode("utf-8" if flags & 0x800 else "cp437")
+                if not name or name in names or "\\" in name or name.startswith("/") or ".." in name.split("/") or "\x00" in name:
+                    raise ValueError("Invalid ZIP member")
+                names.add(name)
+                incoming.seek(extra, os.SEEK_CUR)
+                payload = incoming.read(size)
+                if len(payload) != size:
+                    raise ValueError("Incomplete ZIP member")
+                if method == 8:
+                    decoder = zlib.decompressobj(-15)
+                    payload = decoder.decompress(payload, length + 1)
+                    if not decoder.eof or decoder.unused_data:
+                        raise ValueError("Invalid compressed ZIP member")
+                if len(payload) != length or zlib.crc32(payload) != crc:
+                    raise ValueError("Invalid ZIP member checksum")
+                repaired.writestr(name, payload)
+        if not {"[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"} <= names:
+            raise ValueError("Missing required PowerPoint parts")
 
     @staticmethod
     def _detect_powerpoint_suffix(source: Path) -> str:

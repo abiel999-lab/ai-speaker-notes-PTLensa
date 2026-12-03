@@ -4,6 +4,7 @@ import logging
 import re
 import shutil
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from json import dumps
@@ -125,6 +126,9 @@ def uploaded_pptx(request: Request, upload: UploadFile, *, repair: bool = False,
                 with path.open("rb") as source:
                     if source.read(8) != bytes.fromhex("D0CF11E0A1B11AE1"):
                         raise UploadValidationError("This is not a readable legacy PowerPoint file.")
+                yield path
+                return
+            if repair and not zipfile.is_zipfile(path):
                 yield path
                 return
             validate_pptx_package(
@@ -321,13 +325,23 @@ def process_fix(request, owner, path, record, options, service):
     if mode == "repair":
         progress("Repairing the PowerPoint package…")
         try:
-            PowerPointNormalizer(libreoffice_bin=settings.libreoffice_bin, timeout_seconds=100).recover(source, output)
+            def validate_rebuilt(rebuilt):
+                validate_pptx_package(rebuilt, max_entries=settings.max_zip_entries,
+                                      max_uncompressed_bytes=min(settings.max_uncompressed_bytes, 150 * 1024 * 1024))
+
+            PowerPointNormalizer(libreoffice_bin=settings.libreoffice_bin, timeout_seconds=100).recover(
+                source, output, validate_package=validate_rebuilt,
+            )
             validate_pptx_package(output, max_entries=settings.max_zip_entries,
                                   max_uncompressed_bytes=min(settings.max_uncompressed_bytes, 150 * 1024 * 1024))
             if output.stat().st_size > 40 * 1024 * 1024:
                 raise EditError("The repaired PowerPoint exceeds the 40 MB download limit.")
             numbers = list(range(1, len(open_deck(output).slides) + 1))
-        except (PowerPointNormalizationError, UploadValidationError):
+        except PowerPointNormalizationError as exc:
+            if source.suffix == ".pptx" and not zipfile.is_zipfile(source):
+                raise EditError(str(exc)) from None
+            raise EditError("This PowerPoint could not be recovered. Try a backup or a fresh export.") from None
+        except UploadValidationError:
             raise EditError("This PowerPoint could not be recovered. Try a backup or a fresh export.") from None
         comparison = {"items": [], "total": 0}
     else:
