@@ -189,6 +189,38 @@
     return saved === 'id' || saved === 'en' ? saved : DEFAULT_LANGUAGE;
   }
 
+  Object.assign(ID, {
+    'Job monitoring': 'Pemantauan job',
+    'Job activity': 'Aktivitas job',
+    'Monitor audience question jobs.': 'Pantau pembuatan pertanyaan dan jawaban untuk latihan presentasi.',
+    'Monitor slide improvement and recovery jobs.': 'Pantau perbaikan slide dan pemulihan file PowerPoint.',
+    'Update PowerPoint': 'Perbarui PowerPoint',
+    'Latest 100 matching jobs. Only job metadata is shown.': 'Maksimal 100 job terbaru yang sesuai filter. Panel menampilkan metadata job.',
+    'Job activity is temporarily unavailable.': 'Aktivitas job untuk sementara tidak tersedia.',
+    'Recorded jobs': 'Job tercatat',
+    'Processing': 'Diproses',
+    'Completed': 'Selesai',
+    'Failed': 'Gagal',
+    'Accounts': 'Akun',
+    'Inspection report': 'Laporan inspeksi',
+    'Inspection reports': 'Laporan inspeksi',
+    'All statuses': 'Semua status',
+    'Job ID': 'ID job',
+    'AI model': 'Model AI',
+    'Operation': 'Operasi',
+    'Progress': 'Progres',
+    'Last updated': 'Pembaruan terakhir',
+    'Improve slides': 'Perbaiki slide',
+    'Format text': 'Atur format teks',
+    'Recover PowerPoint': 'Pulihkan PowerPoint',
+    'Interrupted': 'Terhenti',
+    'Retention window': 'Masa penyimpanan',
+    'days': 'hari',
+    'Last refreshed': 'Data terakhir dimuat',
+    'Refresh failed': 'Gagal memuat ulang',
+    'No matching jobs.': 'Tidak ada job yang sesuai filter.'
+  });
+
   function translatePattern(value) {
     if (!value) return value;
     if (getLanguage() !== 'id') return EN_COPY[value] || value;

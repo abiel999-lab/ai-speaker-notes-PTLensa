@@ -1,0 +1,57 @@
+{% set kind = 'update' if admin_page == 'presentation' else admin_page %}
+{% if kind != 'update' %}
+<section class="admin-hero">
+  <div class="admin-hero-copy">
+    <div class="admin-page-kicker"><span></span>Job monitoring</div>
+    <h1>{{ admin_page_title }}</h1>
+    <p>{{ 'Monitor audience question jobs.' if kind == 'qa' else 'Monitor slide improvement and recovery jobs.' }}</p>
+  </div>
+</section>
+{% endif %}
+<section class="admin-workspace-section deck-monitor{% if kind == 'update' %} deck-monitor-update{% endif %}"
+         id="{{ 'update-powerpoint' if kind == 'update' else 'deck-monitor' }}"
+         data-deck-monitor="{{ kind }}" aria-labelledby="deck-monitor-title">
+  <div class="admin-section-title">
+    <div>
+      <h2 id="deck-monitor-title">{{ 'Update PowerPoint' if kind == 'update' else 'Job activity' }}</h2>
+      <p>Latest 100 matching jobs. Only job metadata is shown.</p>
+    </div>
+    <button type="button" class="admin-primary-action" data-deck-refresh>Refresh</button>
+  </div>
+  <p class="admin-alert admin-alert-error hidden" data-deck-error role="alert">Job activity is temporarily unavailable.</p>
+  <div class="admin-stats">
+    {% set metrics = [('total', 'Recorded jobs'), ('processing', 'Processing'), ('completed', 'Completed'), ('failed', 'Failed'), ('accounts', 'Accounts')] %}
+    {% if kind == 'fix' %}{% set metrics = metrics + [('inspection', 'Inspection reports')] %}{% endif %}
+    {% for key, label in metrics %}
+    <article class="admin-stat-card{{ ' primary-stat' if loop.first else '' }}">
+      <div><span>{{ label }}</span><strong data-deck-count="{{ key }}">—</strong></div>
+    </article>
+    {% endfor %}
+  </div>
+  <div class="admin-panel">
+    <div class="admin-panel-head">
+      <label class="deck-monitor-filter" for="deck-status">
+        <span>Status</span>
+        <select id="deck-status">
+          <option value="">All statuses</option>
+          <option value="processing">Processing</option>
+          <option value="completed">Completed</option>
+          <option value="failed">Failed</option>
+          {% if kind == 'fix' %}<option value="inspection">Inspection reports</option>{% endif %}
+        </select>
+      </label>
+      <div class="deck-monitor-retention">
+        <span data-deck-retention></span>
+        <span class="admin-section-note" data-deck-state role="status">Loading…</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="admin-table">
+        <thead><tr><th scope="col">Job ID</th><th scope="col">Status</th><th scope="col">AI model</th>
+          {% if kind == 'fix' %}<th scope="col">Operation</th>{% endif %}
+          <th scope="col">Progress</th><th scope="col">Last updated</th></tr></thead>
+        <tbody data-deck-rows><tr><td class="empty-cell" colspan="{{ 6 if kind == 'fix' else 5 }}">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</section>

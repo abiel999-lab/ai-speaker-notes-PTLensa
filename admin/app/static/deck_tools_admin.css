@@ -1,0 +1,11 @@
+.deck-monitor-update { margin-top: 38px; }
+.deck-monitor .admin-stats { margin-bottom: 18px; }
+.deck-monitor .admin-stat-card { min-height: 86px; }
+.deck-monitor-filter { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.deck-monitor-filter select { width: auto; }
+.deck-monitor-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; color: var(--admin-muted); font-size: 12px; }
+.deck-monitor .admin-table tbody tr { cursor: default; }
+.admin-primary-action.deck-monitor-secondary { background: var(--admin-panel); color: var(--admin-ink); border: 1px solid var(--admin-line); box-shadow: none; }
+@media (max-width: 420px) {
+  .admin-hero-actions:has(.deck-monitor-secondary) { flex-wrap: wrap; }
+}

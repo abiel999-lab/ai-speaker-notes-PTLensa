@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import text
@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth_routes import admin_restart_token, begin_keycloak_admin_login
 from app.core.auth import is_admin_identity, request_identity, require_admin_identity, verify_csrf
+from app.core.deck_tools_admin import DeckJobStatus, DeckTool, read_deck_tool_activity
 from app.core.keycloak_admin import KeycloakAdminError, KeycloakUser
 from app.core.subscription_view import subscription_view
 from app.core.presentation_admin import fetch_presentation_admin_metrics
@@ -218,6 +219,8 @@ def _render_admin_page(request: Request, page: str):
         "activity": "/admin/activity",
         "presentation": "/admin/presentation-ai",
         "translator": "/admin/translator",
+        "qa": "/admin/qa-prep",
+        "fix": "/admin/ppt-fixer",
     }.get(page, "/admin")
     if identity is None:
         if settings.keycloak_enabled:
@@ -231,6 +234,8 @@ def _render_admin_page(request: Request, page: str):
         "activity": "Presentations & Chat",
         "presentation": "Presentation AI",
         "translator": "PowerPoint Translator",
+        "qa": "Q&A Prep",
+        "fix": "PPT Fixer",
     }
     return templates.TemplateResponse(
         request=request,
@@ -283,6 +288,29 @@ def admin_activity_page(request: Request):
 @browser_router.get("/admin/presentation-ai", response_class=HTMLResponse)
 def admin_presentation_page(request: Request):
     return _render_admin_page(request, "presentation")
+
+
+@browser_router.get("/admin/qa-prep", response_class=HTMLResponse)
+def admin_qa_prep_page(request: Request):
+    return _render_admin_page(request, "qa")
+
+
+@browser_router.get("/admin/ppt-fixer", response_class=HTMLResponse)
+def admin_ppt_fixer_page(request: Request):
+    return _render_admin_page(request, "fix")
+
+
+@router.get("/deck-tools/{kind}")
+def admin_deck_tools_metrics(request: Request, kind: DeckTool, status: DeckJobStatus | None = None):
+    _require_admin_api(request)
+    root = request.app.state.settings.deck_tools_admin_path
+    if root is None:
+        raise HTTPException(status_code=503, detail="Deck tool activity is unavailable.")
+    try:
+        data = read_deck_tool_activity(root, kind, status)
+    except OSError:
+        raise HTTPException(status_code=503, detail="Deck tool activity is unavailable.") from None
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/presentation-ai")

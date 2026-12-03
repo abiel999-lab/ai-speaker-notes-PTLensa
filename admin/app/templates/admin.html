@@ -8,6 +8,9 @@
   <title>{{ admin_page_title }} · NotePreso</title>
   <link rel="stylesheet" href="/static/app.css?v=1010">
   <link rel="stylesheet" href="/static/admin.css?v=notepreso-admin-transparent-2">
+  {% if admin_page in ('qa', 'fix', 'presentation') %}
+  <link rel="stylesheet" href="/static/deck_tools_admin.css?v=1">
+  {% endif %}
   <link rel="icon" type="image/png" sizes="any" href="/static/notepreso-favicon-original.png?v=notepreso-blue-1">
 </head>
 <body class="admin-body" data-admin-page="{{ admin_page }}" data-management-ready="{{ 'true' if management_ready else 'false' }}">
@@ -41,6 +44,15 @@
       <a class="{% if admin_page == 'presentation' %}active{% endif %}" href="/admin/presentation-ai">
         <span class="admin-nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 3h16v13H4V3Zm2 2v9h12V5H6Zm5 2h2v5h-2V7Zm-4 11h10v2H7v-2Z"/></svg></span>
         <span>Presentation AI</span>
+      </a>
+
+      <a class="{% if admin_page == 'qa' %}active{% endif %}" href="/admin/qa-prep"{% if admin_page == 'qa' %} aria-current="page"{% endif %}>
+        <span class="admin-nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4V4Zm2 2v11.3L8.4 15H19V6H5Zm3 2h8v2H8V8Zm0 4h6v2H8v-2Z"/></svg></span>
+        <span>Q&amp;A Prep</span>
+      </a>
+      <a class="{% if admin_page == 'fix' %}active{% endif %}" href="/admin/ppt-fixer"{% if admin_page == 'fix' %} aria-current="page"{% endif %}>
+        <span class="admin-nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 3h16v11h-2V5H6v11h6v2H4V3Zm3 17h5v2H7Zm13-4h-2v2h-2v2h2v2h2v-2h2v-2h-2v-2Z"/></svg></span>
+        <span>PPT Fixer</span>
       </a>
 
       <a class="{% if admin_page == 'translator' %}active{% endif %}" href="/admin/translator"><span class="admin-nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 4h9v2H9.8a15 15 0 0 1-3 5.5l2.7 2.7-1.4 1.4-2.5-2.5-2.1 2.1-1.4-1.4 2.2-2.2A16 16 0 0 1 2.5 8h2.1a11 11 0 0 0 1.1 2A12 12 0 0 0 7.6 6H1V4h4V2h2v2H3Zm11 5h3l5 13h-2.2l-1.2-3.5h-6.2L11.2 22H9l5-13Zm-.9 7.5h4.8L15.5 10l-2.4 6.5Z"/></svg></span><span>PowerPoint Translator</span></a>
@@ -125,6 +137,12 @@
       </section>
 
       <section class="admin-overview-links">
+        {% for path, title, description in (
+          ('qa-prep', 'Q&A Prep', 'Monitor audience question jobs.'),
+          ('ppt-fixer', 'PPT Fixer', 'Monitor slide improvement and recovery jobs.')
+        ) %}
+        <a class="admin-overview-card" href="/admin/{{ path }}"><div><strong>{{ title }}</strong><p>{{ description }}</p></div><span class="admin-card-arrow">→</span></a>
+        {% endfor %}
         <a class="admin-overview-card" href="/admin/users"><span class="admin-overview-icon"><svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4.42 0-8 2.24-8 5v1h16v-1c0-2.76-3.58-5-8-5Z"/></svg></span><div><small>IDENTITY</small><strong>User management</strong><p>Review account details, plan access, sign-in activity, and associated records.</p></div><span class="admin-card-arrow">→</span></a>
         <a class="admin-overview-card" href="/admin/presentation-ai"><span class="admin-overview-icon"><svg viewBox="0 0 24 24"><path d="M4 3h16v13H4V3Zm2 2v9h12V5H6Zm5 13h14v2H5v-2Z"/></svg></span><div><small>GENERATION</small><strong>Presentation AI</strong><p>Monitor presentation generation, account activity, and estimated AI usage.</p></div><span class="admin-card-arrow">→</span></a>
         <a class="admin-overview-card" href="/admin/activity"><span class="admin-overview-icon"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5V3Zm2 2v14h10V5H7Zm2 3h6v2H9V8Zm0 4h6v2H9v-2Z"/></svg></span><div><small>ACTIVITY</small><strong>Presentations & chat</strong><p>Review presentation processing and saved conversation records.</p></div><span class="admin-card-arrow">→</span></a>
@@ -134,7 +152,7 @@
       {% if admin_page == 'presentation' %}
       <section class="admin-hero">
         <div class="admin-hero-copy"><div class="admin-page-kicker"><span></span>Presentation generation</div><h1>Presentation AI</h1><p>Monitor generation activity, account usage, and estimated AI costs. Slide content and prompts are not displayed.</p></div>
-        <div class="admin-hero-actions"><a class="admin-primary-action" href="https://presentation.notepreso.com/app" target="_blank" rel="noopener noreferrer">Open Presentation AI ↗</a></div>
+        <div class="admin-hero-actions"><a class="admin-primary-action" href="https://presentation.notepreso.com/app" target="_blank" rel="noopener noreferrer">Open Presentation AI ↗</a><a class="admin-primary-action deck-monitor-secondary" href="#update-powerpoint">Update PowerPoint</a></div>
       </section>
       <section class="admin-alert admin-alert-error hidden" id="presentation-alert" role="alert"></section>
       <section class="admin-stats" aria-label="Presentation AI metrics">
@@ -154,6 +172,10 @@
         <div class="admin-section-title"><div><h2>Usage by account</h2><p>Up to 100 active accounts by generation count.</p></div></div>
         <div class="admin-panel"><div class="table-wrap"><table class="admin-table"><thead><tr><th>Account</th><th>Generations</th></tr></thead><tbody id="pa-user-rows"><tr><td colspan="2" class="empty-cell">Loading…</td></tr></tbody></table></div></div>
       </section>
+      {% endif %}
+
+      {% if admin_page in ('qa', 'fix', 'presentation') %}
+      {% include 'deck_tools_admin.html' %}
       {% endif %}
 
       {% if admin_page == 'users' %}
@@ -275,8 +297,9 @@
 </div>
 {% endif %}
 
-<script src="/static/admin_i18n.js?v=notepreso-blue-1" defer></script>
+<script src="/static/admin_i18n.js?v=note-admin-deck-tools-1" defer></script>
 <script src="/static/admin.js?v=20261109-account1" defer></script>
 {% if admin_page == 'presentation' %}<script src="/static/presentation_admin.js?v=9h1" defer></script>{% endif %}
+{% if admin_page in ('qa', 'fix', 'presentation') %}<script src="/static/deck_tools_admin.js?v=1" defer></script>{% endif %}
 </body>
 </html>

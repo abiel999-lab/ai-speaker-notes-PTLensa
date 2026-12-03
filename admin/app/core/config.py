@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # Dedicated Presentation AI read-only metadata API. Never a DB connection.
     presentation_admin_api_url: str = ""
     presentation_admin_api_secret: SecretStr | None = None
+    # Optional read-only mount of the Notes _deck_tasks directory.
+    deck_tools_admin_path: Path | None = None
     auth_provider: str = "local"  # local | keycloak
     public_base_url: str = "http://127.0.0.1:8000"
     # Canonical end-user application URL. Admin pages use this for links back to
