@@ -73,6 +73,21 @@ function renderResult(job){
 }
 function escapeHtml(v){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML;}
 
+const processing = window.NotePresoProcessing;
+function setNotesBusy(busy) {
+  submit.disabled = busy;
+  window.NotePresoPreflight?.setBusy(form,busy);
+}
+function showCreditBlock(detail) {
+  statusTitle.textContent = 'AI CREDITS NEEDED';
+  showNotesStatus(detail.message,true);
+  upgradeResult.textContent = 'Add AI Credits';
+  upgradeResult.href = detail.job_id
+    ? '/pricing?job='+encodeURIComponent(detail.job_id)+'&reason=credits#topups'
+    : processing.pricing;
+  upgradeResult.classList.remove('hidden');
+  if (window.loadAccountPlan) void window.loadAccountPlan();
+}
 async function poll(jobId,{awaitAcceptance=false}={}){
   sessionStorage.setItem('np.activeNotesJob',jobId);
   let reconnectAttempt=0, missing=0;
@@ -85,7 +100,7 @@ async function poll(jobId,{awaitAcceptance=false}={}){
       reconnectAttempt=0;
     }catch(error){
       statusTitle.textContent='RECONNECTING';
-      statusMessage.textContent='Connection interrupted. Your job remains on the server. Reconnecting without starting it again…';
+      statusMessage.textContent='Connection interrupted. Reconnecting to check the job without submitting it again…';
       await sleep(Math.min(30000,1000*2**Math.min(++reconnectAttempt,5)));continue;
     }
     if(response.status===401){window.location.href='/auth/login?return_to=/app';return;}
@@ -106,9 +121,15 @@ async function poll(jobId,{awaitAcceptance=false}={}){
     const pct=job.status==='completed'?100:window.notePresoSlideProgress(job)?.percent??5;progressBar.style.width=`${Math.max(5,pct)}%`;
     if(job.status==='completed'){
       sessionStorage.removeItem('np.activeNotesJob');
-      retry.classList.add('hidden');renderResult(job);window.NotePresoNotes?.show(job,document.querySelector('#status'));download.href=job.download_url;download.classList.remove('hidden');chatResult.href=`/chat?job=${job.id}`;chatResult.classList.remove('hidden');if(job.preview_limited&&Number(job.remaining_unprocessed_slides||0)>0){upgradeResult.href=`/pricing?job=${job.id}`;upgradeResult.textContent=`Unlock ${job.remaining_unprocessed_slides} remaining slide${Number(job.remaining_unprocessed_slides)===1?'':'s'}`;upgradeResult.classList.remove('hidden');sessionStorage.setItem('notepreso.pendingJob',job.id);}else{upgradeResult.classList.add('hidden');}submit.disabled=false;await loadHistory();return;
+      retry.classList.add('hidden');renderResult(job);window.NotePresoNotes?.show(job,document.querySelector('#status'));download.href=job.download_url;download.classList.remove('hidden');chatResult.href=`/chat?job=${job.id}`;chatResult.classList.remove('hidden');if(job.preview_limited&&Number(job.remaining_unprocessed_slides||0)>0){upgradeResult.href=`/pricing?job=${job.id}`;upgradeResult.textContent=`Unlock ${job.remaining_unprocessed_slides} remaining slide${Number(job.remaining_unprocessed_slides)===1?'':'s'}`;upgradeResult.classList.remove('hidden');sessionStorage.setItem('notepreso.pendingJob',job.id);}else{upgradeResult.classList.add('hidden');}setNotesBusy(false);await loadHistory();return;
     }
-    if(job.status==='failed'){sessionStorage.removeItem('np.activeNotesJob');submit.disabled=false;retry.classList.remove('hidden');throw new Error((job.error||'Processing failed.')+' Job '+job.id);}
+    if(job.status==='failed'){
+      sessionStorage.removeItem('np.activeNotesJob');
+      setNotesBusy(false);
+      retry.classList.remove('hidden');
+      if(job.waiting_for_credits){showCreditBlock({message:job.error,job_id:job.id});await loadHistory();return;}
+      throw new Error((job.error||'Processing failed.')+' Job '+job.id);
+    }
     await sleep(750);
   }
 }
@@ -118,12 +139,13 @@ form.addEventListener('submit',async event=>{
   if(submit.disabled || referenceLoading)return;
   updateCustomInstructionsCount();if(!customInstructions.reportValidity())return;
   window.NotePresoLimit.clearWorkspace();
-  if(!csrfToken) await authState();
   if(window.NotePresoPreflight&&!(await window.NotePresoPreflight.confirm(form,fileInput.files?.[0])))return;
+  if (submit.disabled || referenceLoading) return;
+  if(!csrfToken) await authState();
   if (submit.disabled || referenceLoading) return;
   statusBox.querySelector(':scope > .notes-preview')?.remove();
   document.querySelector('#preview-email-verify')?.classList.add('hidden');
-  submit.disabled=true;download.classList.add('hidden');chatResult.classList.add('hidden');retry.classList.add('hidden');upgradeResult.classList.add('hidden');resultMetrics.classList.add('hidden');usageSummary.classList.add('hidden');warningList.classList.add('hidden');statusBox.classList.remove('hidden');statusTitle.textContent=t('uploadingLabel');showNotesStatus(t('uploading'));progressBar.style.width='5%';
+  setNotesBusy(true);download.classList.add('hidden');chatResult.classList.add('hidden');retry.classList.add('hidden');upgradeResult.classList.add('hidden');resultMetrics.classList.add('hidden');usageSummary.classList.add('hidden');warningList.classList.add('hidden');statusBox.classList.remove('hidden');statusTitle.textContent=t('uploadingLabel');showNotesStatus(t('uploading'));progressBar.style.width='5%';
   let upload;
   let uploadPhase='upload';
   try{
@@ -140,25 +162,70 @@ form.addEventListener('submit',async event=>{
       progressBar.style.width='0%';
       statusTitle.textContent=progress.phase==='upload'?t('uploadingLabel'):'VALIDATING';
       showNotesStatus(window.NotePresoUpload.describe(progress,'Upload complete. Validating the PowerPoint before processing…'));
-    });
+    }).catch(()=>null);
     upload.hide();
-    if(response.status===409){
+    if(!response||response.status===409||response.status>=500){
+      showNotesStatus('Checking whether the server received your PowerPoint…');
       lastJobId=submissionId;uploadPhase='processing';await poll(submissionId,{awaitAcceptance:true});return;
     }
     if(response.status>=400 && response.status<500){
       sessionStorage.removeItem('np.activeNotesJob');sessionStorage.removeItem('np.notesAwaitingAcceptance');
     }
     if(response.status===413)throw Error('This file exceeds the upload size limit.');
-    if(response.status>=500)throw Error('The server could not confirm this submission. Check Recent jobs before retrying.');
-
-    const payload=await response.json();if(response.status===401){window.location.href='/auth/login?return_to=/app';return;}if(response.status===402){const detail=(payload&&typeof payload.detail==='object')?payload.detail:{};if(window.NotePresoLimit.workspace(detail,fileInput.files?.[0]?.name,form)){submit.disabled=false;if(window.loadAccountPlan)void window.loadAccountPlan();return;}const pending=String(detail.job_id||'');if(pending){sessionStorage.setItem('notepreso.pendingJob',pending);window.location.href=`/pricing?job=${encodeURIComponent(pending)}&reason=credits`;return;}window.location.href='/pricing?reason=limit';return;}if(!response.ok)throw new Error(payload.detail||'Upload failed.');lastJobId=payload.id;if(window.loadAccountPlan)void window.loadAccountPlan();uploadPhase='processing';await poll(payload.id);
-  }catch(error){statusTitle.textContent=(error.phase||uploadPhase)==='upload'?'UPLOAD FAILED':(error.phase||uploadPhase)==='analysis'?'VALIDATION FAILED':t('failed').toUpperCase();showNotesStatus(error.message,true);submit.disabled=false;if(window.loadAccountPlan)void window.loadAccountPlan();}
+    const payload=await response.json().catch(()=>null);
+    if(response.status===401){window.location.href='/auth/login?return_to=/app';return;}
+    if(response.status===402){
+      const detail=payload?.detail;
+      if (detail?.code==='slide_credits_insufficient'){
+        lastJobId=detail.job_id||null;
+        setNotesBusy(false);
+        showCreditBlock(detail);
+        if(lastJobId){retry.classList.remove('hidden');void loadHistory();}
+        return;
+      }
+      if(window.NotePresoLimit?.workspace(detail||{},fileInput.files?.[0]?.name,form)){
+        setNotesBusy(false);
+        if(window.loadAccountPlan)void window.loadAccountPlan();
+        return;
+      }
+      window.location.href='/pricing?reason=limit';return;
+    }
+    if(!response.ok)throw Error(processing?.detail(payload,'Upload failed.')||'Upload failed.');
+    if(!payload?.id){uploadPhase='processing';await poll(submissionId,{awaitAcceptance:true});return;}
+    lastJobId=payload.id;
+    if(window.loadAccountPlan)void window.loadAccountPlan();
+    uploadPhase='processing';
+    await poll(payload.id);
+  }catch(error){statusTitle.textContent=(error.phase||uploadPhase)==='upload'?'UPLOAD FAILED':(error.phase||uploadPhase)==='analysis'?'VALIDATION FAILED':t('failed').toUpperCase();showNotesStatus(error.message,true);setNotesBusy(false);if(window.loadAccountPlan)void window.loadAccountPlan();}
   finally{upload?.remove();}
 });
 
 retry.addEventListener('click',async()=>{
-  if(!lastJobId||retry.disabled)return;submit.disabled=true;retry.disabled=true;statusBox.querySelector(':scope > .notes-preview')?.remove();statusTitle.textContent=t('retryingLabel');showNotesStatus(t('retrying'));
-  try{const response=await fetch(`/api/v1/jobs/${lastJobId}/retry`,{method:'POST',headers:apiHeaders({'X-Requested-With':'fetch',Accept:'application/json'})});const payload=await response.json();if(!response.ok)throw new Error(payload.detail||'Retry failed.');retry.classList.add('hidden');await poll(lastJobId);}catch(error){statusTitle.textContent=t('failed').toUpperCase();showNotesStatus(error.message,true);submit.disabled=false;retry.classList.remove('hidden');}finally{retry.disabled=false;}
+  if(!lastJobId||retry.disabled)return;setNotesBusy(true);retry.disabled=true;statusBox.querySelector(':scope > .notes-preview')?.remove();statusTitle.textContent=t('retryingLabel');showNotesStatus(t('retrying'));
+  try{
+    const id=lastJobId;
+    const response=await fetch(`/api/v1/jobs/${id}/retry`,{method:'POST',headers:apiHeaders({'X-Requested-With':'fetch',Accept:'application/json'}),signal:AbortSignal.timeout(15000)}).catch(()=>null);
+    const payload=await response?.json().catch(()=>null);
+    if(response?.status===402 && payload?.detail?.code==='slide_credits_insufficient'){
+      showCreditBlock({...payload.detail,job_id:id});return;
+    }
+    if(!response||response.status>=500||response.status===409){
+      showNotesStatus('Checking whether your saved job resumed…');
+      for(let attempt=0;attempt<5;attempt++){
+        const state=await processing.read(`/api/v1/jobs/${id}`,{cache:'no-store'}).then(value=>value.ok?value.json():null).catch(()=>null);
+        if(state&&['queued','processing','completed'].includes(state.status)){await poll(id);return;}
+        await sleep(1000);
+      }
+      throw Error('The retry could not be confirmed. Check your saved job before trying again.');
+    }
+    if(!response.ok)throw Error(processing.detail(payload,'Retry failed.'));
+    retry.classList.add('hidden');
+    await poll(id);
+  }catch(error){
+    statusTitle.textContent='CHECK STATUS';
+    showNotesStatus(processing.errorMessage(error),true);
+    retry.classList.remove('hidden');
+  }finally{setNotesBusy(false);retry.disabled=false;}
 });
 
 async function deleteJob(id){
@@ -242,4 +309,4 @@ referenceInput?.addEventListener('change', async event => {
 });
 
 // Resume status polling after reauthentication or a browser reload. Never repeat POST /jobs here.
-{const resume=()=>{const active=sessionStorage.getItem('np.activeNotesJob');if(active&&/^[0-9a-f-]{36}$/i.test(active)){lastJobId=active;statusBox.classList.remove('hidden');submit.disabled=true;void poll(active,{awaitAcceptance:sessionStorage.getItem('np.notesAwaitingAcceptance')===active}).catch(error=>{submit.disabled=false;showNotesStatus(error.message,true);});}};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resume,{once:true});else resume();}
+{const resume=()=>{const active=sessionStorage.getItem('np.activeNotesJob');if(active&&/^[0-9a-f-]{36}$/i.test(active)){lastJobId=active;statusBox.classList.remove('hidden');setNotesBusy(true);void poll(active,{awaitAcceptance:sessionStorage.getItem('np.notesAwaitingAcceptance')===active}).catch(error=>{setNotesBusy(false);showNotesStatus(error.message,true);});}};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resume,{once:true});else resume();}

@@ -74,6 +74,10 @@
             <select name="language"><option value="">Follow deck language</option>{% include "speaker_note_languages.html" %}</select>
           </label>
         </div>
+        <label class="deck-field"><span>Maximum new slides</span>
+          <input type="number" name="max_new_slides" min="1" max="249" step="1" value="12" required>
+          <small>Only the slides added to the output are charged.</small>
+        </label>
         <label class="deck-image-option"><input type="checkbox" name="generate_images" value="true" checked> Generate images when useful <small>Up to 2</small></label>
         <div class="deck-options">
           <label class="deck-field">
@@ -85,6 +89,11 @@
         </div>
         {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Clear references</button>{% endif %}
         {% endif %}
+        <div data-deck-credits aria-live="polite">
+          <p data-deck-quote class="deck-status"></p>
+          <button type="button" class="deck-secondary" data-deck-check>Check credits</button>
+          <a class="deck-secondary" href="https://notepreso.com/pricing#topups" data-deck-topup hidden>Add AI Credits</a>
+        </div>
         <div class="deck-form-actions">
           <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}AI Credits apply to new slides only. Your original slides stay in the download.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>
           {% if workspace_product != 'updater' %}

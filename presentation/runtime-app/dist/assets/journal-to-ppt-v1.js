@@ -1,3 +1,4 @@
+import {readWithRecovery} from "./presentation-credit-controls.js?v=1";
 const errors = {
   JOURNAL_OCR_REQUIRED: "This PDF needs OCR before it can be converted.",
   JOURNAL_PAGE_LIMIT: "Use a PDF with at most 40 pages.",
@@ -16,7 +17,7 @@ const errors = {
 };
 
 export async function journalRequest(action, payload, signal, onProgress) {
-  const sessionResponse = await fetch("/api/session",{credentials:"same-origin",cache:"no-store",signal});
+  const sessionResponse = await readWithRecovery("/api/session",{credentials:"same-origin",cache:"no-store",signal});
   const session = sessionResponse.ok ? await sessionResponse.json() : null;
   if (!session?.user || !session.csrfToken) throw Error(errors.AUTH_REQUIRED);
   const response = await window.NotePresoUpload.request("/api/journal/"+action,{
@@ -31,6 +32,7 @@ export async function journalRequest(action, payload, signal, onProgress) {
       result.error === "JOURNAL_PAGE_LIMIT" && payload.sourcePagesOnly ? "Source page copy supports up to 200 pages per PDF." :
       errors[result.error] || (response.status >= 500 ? "The server could not confirm the result. Try again shortly." : "The PDF operation was rejected.");
     const error = Error(message+(result.requestId ? " · Request "+result.requestId : ""));
+    error.status=response.status;
     if (oversized) error.phase = "upload";
     throw error;
   }
@@ -64,15 +66,23 @@ export async function readJournalResult(response, renderPreview = true) {
 }
 
 export async function journalJob(projectId, signal) {
-  const response=await fetch("/api/journal/projects/"+encodeURIComponent(projectId)+"/job",{signal,cache:"no-store"});
+  const response=await readWithRecovery("/api/journal/projects/"+encodeURIComponent(projectId)+"/job",{signal,cache:"no-store"});
   if(response.status===404)return null;
-  if(!response.ok)throw Error(response.status===401?errors.AUTH_REQUIRED:"Could not read the generation status.");
+  if(!response.ok){
+    const error=Error(response.status===401?errors.AUTH_REQUIRED:"Could not read the generation status.");
+    error.status=response.status;
+    throw error;
+  }
   return response.json();
 }
 
 export async function journalJobResult(projectId, jobId, signal) {
-  const response=await fetch("/api/journal/projects/"+encodeURIComponent(projectId)+"/result/"+encodeURIComponent(jobId),{signal,cache:"no-store"});
-  if(!response.ok)throw Error("Could not load the generated PowerPoint.");
+  const response=await readWithRecovery("/api/journal/projects/"+encodeURIComponent(projectId)+"/result/"+encodeURIComponent(jobId),{signal,cache:"no-store"});
+  if(!response.ok){
+    const error=Error("Could not load the generated PowerPoint.");
+    error.status=response.status;
+    throw error;
+  }
   return readJournalResult(response);
 }
 

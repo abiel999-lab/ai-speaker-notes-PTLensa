@@ -1,5 +1,6 @@
 """Independent Translator service. Notes remains the identity and credit authority."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID,uuid4
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager,contextmanager
@@ -21,6 +22,7 @@ SESSIONS=SessionManager(CONFIG['session_secret'],max_age_seconds=30*86400)
 LOGIN=SessionManager(hashlib.sha256((CONFIG['session_secret']+':login-state-v1').encode()).hexdigest(),max_age_seconds=600)
 LANGUAGES=['auto', 'Indonesian', 'English', 'Arabic', 'Bengali', 'Bulgarian', 'Burmese', 'Catalan', 'Chinese', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Croatian', 'Czech', 'Danish', 'Dutch', 'Estonian', 'Filipino', 'Finnish', 'French', 'German', 'Greek', 'Gujarati', 'Hebrew', 'Hindi', 'Hungarian', 'Icelandic', 'Italian', 'Japanese', 'Javanese', 'Kannada', 'Khmer', 'Korean', 'Lao', 'Latvian', 'Lithuanian', 'Malay', 'Malayalam', 'Marathi', 'Nepali', 'Norwegian', 'Persian', 'Polish', 'Portuguese', 'Portuguese (Brazil)', 'Portuguese (Portugal)', 'Punjabi', 'Romanian', 'Russian', 'Serbian', 'Sinhala', 'Slovak', 'Slovenian', 'Spanish', 'Sundanese', 'Swahili', 'Swedish', 'Tamil', 'Telugu', 'Thai', 'Turkish', 'Ukrainian', 'Urdu', 'Uzbek', 'Vietnamese', 'Welsh']
 LOCK=threading.RLock();ACTIVE=set();UPLOADING=set();POOL=ThreadPoolExecutor(max_workers=1)
+PREFLIGHT_SLOT=threading.BoundedSemaphore(1)
 
 def read(p):
  with LOCK:return json.loads((p/'job.json').read_text())
@@ -174,6 +176,7 @@ async def guard(request,call_next):
    snapshot=await asyncio.to_thread(billing,'account',who.subject)
   except (BillingUnavailable,BillingRejected):return JSONResponse({'detail':'Account verification is temporarily unavailable. Please retry.'},status_code=503)
   if snapshot.get('account',{}).get('plan')!='pro':return JSONResponse({'detail':'An active NotePreso Pro subscription is required.'},status_code=403)
+  request.state.credit_balance=int(snapshot.get('account',{}).get('credits',{}).get('total') or 0)
  response=await call_next(request)
  response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY'})
  response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -254,6 +257,55 @@ def logout(request:Request):
  res.delete_cookie(LOGIN_COOKIE,**AUTH_COOKIE_OPTIONS)
  res.set_cookie(SIGNED_OUT_COOKIE,'1',max_age=30*86400,**AUTH_COOKIE_OPTIONS)
  return res
+def upload_suffix(filename, allow_legacy):
+ suffix=Path(filename).suffix.lower()
+ if suffix not in {'.ppt','.pptx','.ppsx','.potx'} or (suffix=='.ppt' and not allow_legacy):
+  raise HTTPException(400,'Choose PPTX, PPSX or POTX, or enable conversion for legacy PPT')
+ return suffix
+
+async def store_upload(request, upload):
+ size=0
+ with upload.open('wb') as stream:
+  async for chunk in request.stream():
+   size+=len(chunk)
+   if size>MAX_UPLOAD:raise HTTPException(413,'Upload limit: 100 MB')
+   stream.write(chunk)
+
+def inspect_upload(upload, target, suffix):
+ if suffix=='.ppt':normalize_legacy(upload,target)
+ elif suffix in {'.ppsx','.potx'}:normalize_ooxml_variant(upload,target,suffix)
+ else:os.replace(upload,target)
+ data=target.read_bytes()
+ with package(data) as archive:
+  root=xml(archive.read('ppt/presentation.xml'))
+ slides=len(root.findall('./{'+P+'}sldIdLst/{'+P+'}sldId'))
+ if not 1<=slides<=5000:raise HTTPException(400,'Use a file with 1 to 5,000 slides within the upload limit')
+ return slides,hashlib.sha256(data).hexdigest()
+
+def require_credit_balance(request, slides):
+ balance=request.state.credit_balance
+ if balance<slides:
+  raise HTTPException(402,{'code':'slide_credits_insufficient','required_credits':slides,
+   'available_credits':balance,'shortfall_credits':slides-balance,
+   'message':f'Translation needs {slides} AI Credits, but only {balance} are available.'})
+
+@app.post('/api/jobs/preflight')
+async def preflight(request:Request,filename:str,allow_legacy:bool=False):
+ suffix=upload_suffix(filename,allow_legacy)
+ if not PREFLIGHT_SLOT.acquire(blocking=False):
+  raise HTTPException(429,'File checks are busy. Try again shortly.')
+ try:
+  with TemporaryDirectory(prefix='.credit-check-',dir=ROOT) as directory:
+   folder=Path(directory)
+   upload=folder/('original'+suffix)
+   await store_upload(request,upload)
+   slides,_=await asyncio.to_thread(inspect_upload,upload,folder/'input.pptx',suffix)
+  return {'slides':slides,'required_credits':slides,'available_credits':request.state.credit_balance}
+ except (TranslationError,KeyError,subprocess.TimeoutExpired):
+  raise HTTPException(400,'This PowerPoint could not be checked. Try a new macro-free PPTX copy.') from None
+ finally:
+  PREFLIGHT_SLOT.release()
+
 @app.post('/api/jobs')
 async def create(request:Request,filename:str,job_id:str,source:str='auto',target:str='Indonesian',fit:str='review',allow_legacy:bool=False):
  owner=request.state.identity.subject;p=job_path(job_id)
@@ -262,25 +314,18 @@ async def create(request:Request,filename:str,job_id:str,source:str='auto',targe
   existing=read(owned(job_id,owner))
   if (source,target,fit)!=(existing['source'],existing['target'],existing['fit']):raise HTTPException(409,'Job settings differ; create a new job')
   return {'id':job_id}
- suffix=Path(filename).suffix.lower()
- if suffix not in {'.ppt','.pptx','.ppsx','.potx'} or (suffix=='.ppt' and not allow_legacy):raise HTTPException(400,'Choose PPTX, PPSX or POTX, or enable conversion for legacy PPT')
+ suffix=upload_suffix(filename,allow_legacy)
  with LOCK:
   if sum(f.stat().st_size for f in ROOT.glob('*/input.pptx'))>4*1024*1024*1024:raise HTTPException(507,'Upload storage is full. Please contact support.')
   if len(ACTIVE)+len(UPLOADING)>=4 or owner in UPLOADING or any(read(job_path(x))['owner']==owner for x in ACTIVE):raise HTTPException(429,'Please wait for your current job')
   UPLOADING.add(owner)
  try:
-  p.mkdir(mode=0o700,exist_ok=True);upload=p/('original'+suffix);size=0
-  with upload.open('wb') as f:
-   async for chunk in request.stream():
-    size+=len(chunk)
-    if size>MAX_UPLOAD:raise HTTPException(413,'Upload limit: 100 MB')
-    f.write(chunk)
-  if suffix=='.ppt':normalize_legacy(upload,p/'input.pptx')
-  elif suffix in {'.ppsx','.potx'}:normalize_ooxml_variant(upload,p/'input.pptx',suffix)
-  else:os.replace(upload,p/'input.pptx')
-  data=(p/'input.pptx').read_bytes();z=package(data);root=xml(z.read('ppt/presentation.xml'));slides=len(root.findall('./{'+P+'}sldIdLst/{'+P+'}sldId'))
-  if not 1<=slides<=5000:raise HTTPException(400,'Use a file with 1 to 5,000 slides within the upload limit')
-  d={'id':job_id,'owner':owner,'filename':Path(filename).name[:150],'source':source,'target':target,'fit':fit,'source_hash':hashlib.sha256(data).hexdigest(),'slides':slides,'operation':str(uuid4()),'phase':'reserving','status':'queued','created_at':int(time.time()),'message':'Reserving shared credits: 1 per slide.'};save(p,d);enqueue(job_id);return {'id':job_id}
+  p.mkdir(mode=0o700,exist_ok=True)
+  upload=p/('original'+suffix)
+  await store_upload(request,upload)
+  slides,source_hash=await asyncio.to_thread(inspect_upload,upload,p/'input.pptx',suffix)
+  require_credit_balance(request,slides)
+  d={'id':job_id,'owner':owner,'filename':Path(filename).name[:150],'source':source,'target':target,'fit':fit,'source_hash':source_hash,'slides':slides,'operation':str(uuid4()),'phase':'reserving','status':'queued','created_at':int(time.time()),'message':'Reserving shared credits: 1 per slide.'};save(p,d);enqueue(job_id);return {'id':job_id}
  except (TranslationError,KeyError,subprocess.TimeoutExpired):
   print(json.dumps({'event':'translation_upload_failed','code':'POWERPOINT_INVALID','jobId':job_id}),flush=True)
   raise HTTPException(400,'The PowerPoint file could not be safely read. If it opens in PowerPoint, save a new macro-free PPTX and retry.') from None
@@ -303,12 +348,13 @@ def status(job:str,request:Request):
  d=read(owned(job,request.state.identity.subject));return {k:v for k,v in d.items() if k not in {'owner','operation','source_hash'}}
 @app.post('/api/jobs/{job}/retry')
 def retry(job:str,request:Request):
- p=owned(job,request.state.identity.subject);d=read(p)
- if d['status'] not in {'failed','recovered'}:raise HTTPException(409,'This job cannot be retried yet')
  with LOCK:
+  p=owned(job,request.state.identity.subject);d=read(p)
+  if d['status'] not in {'failed','recovered'}:raise HTTPException(409,'This job cannot be retried yet')
   if len(ACTIVE)>=4 or any(read(job_path(x))['owner']==d['owner'] for x in ACTIVE):raise HTTPException(429,'Please wait for your current job')
- if d['phase']=='refunded':d.update(operation=str(uuid4()),phase='reserving')
- d.update(status='queued',provider_retries=0,next_retry_at=0);save(p,d);enqueue(job);return {'id':job}
+  if d['phase'] in {'reserving','refunded'}:require_credit_balance(request,d['slides'])
+  if d['phase']=='refunded':d.update(operation=str(uuid4()),phase='reserving')
+  d.update(status='queued',provider_retries=0,next_retry_at=0);save(p,d);enqueue(job);return {'id':job}
 def translated_filename(job):
  name=str(job.get('filename') or 'PowerPoint').replace(chr(92),'/').split('/')[-1]
  stem=Path(name).stem

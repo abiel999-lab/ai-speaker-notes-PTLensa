@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const processing=window.NotePresoProcessing;
   const authenticatedAtLoad=document.body.dataset.authenticated==='true';
   const authModal=document.querySelector('#pricing-auth-modal');
   const checkoutButton=document.querySelector('#pro-checkout');
@@ -38,7 +39,7 @@
   updatePrimaryPrice(providerButtons[0]);
 
   async function authState(){
-    try{const res=await fetch('/api/v1/auth/me',{headers:{Accept:'application/json'}});if(!res.ok)return null;const data=await res.json();csrfToken=data.csrf_token||null;return data;}catch(_){return null;}
+    try{const res=await processing.read('/api/v1/auth/me',{headers:{Accept:'application/json'}});if(!res.ok)return null;const data=await res.json();csrfToken=data.csrf_token||null;return data;}catch(_){return null;}
   }
   let actionNoticeTarget=null;
   function openAuth(){
@@ -61,7 +62,7 @@
   const jobId=pendingJob();
   function activePro(plan){return plan?.plan==='pro'&&plan?.credits?.active===true;}
   async function readPlan(){
-    try{const res=await fetch('/api/v1/account/plan',{headers:{Accept:'application/json'},cache:'no-store'});if(!res.ok)return null;const data=await res.json();return ['free','pro'].includes(data?.plan)&&typeof data?.credits?.active==='boolean'?data:null;}catch(_){return null;}
+    try{const res=await processing.read('/api/v1/account/plan',{headers:{Accept:'application/json'},cache:'no-store'});if(!res.ok)return null;const data=await res.json();return ['free','pro'].includes(data?.plan)&&typeof data?.credits?.active==='boolean'?data:null;}catch(_){return null;}
   }
   async function renderPricingState(){
     const state=await authState();
@@ -272,7 +273,7 @@
     try{
       let endpoint=`/api/v1/jobs/${job}/continue`;
 
-      const stateRes=await fetch(
+      const stateRes=await processing.read(
         `/api/v1/jobs/${job}`,
         {
           headers:{
@@ -308,9 +309,18 @@
       let data={};try{data=await res.json();}catch(_){data={};}
       if(res.ok){sessionStorage.removeItem('notepreso.pendingJob');showNotice('Pro is active. Your full presentation has been queued and will continue in the workspace.');document.querySelector('#continue-status-label').textContent='Full presentation queued';document.querySelector('#continue-open-app').href='/app';button?.classList.add('hidden');return true;}
       if(res.status===409){sessionStorage.removeItem('notepreso.pendingJob');showNotice('Pro is active. This presentation is already configured for full processing.');document.querySelector('#continue-status-label').textContent='Full presentation already unlocked';button?.classList.add('hidden');return true;}
-      if(res.status===402){showNotice('This presentation still needs an active Pro plan and enough AI Credits to continue.','error');return false;}
-      throw new Error(data.detail||'Unable to continue this presentation.');
-    }catch(err){showNotice(err.message||'Unable to continue this presentation.','error');return false;}
+      if(res.status===402){showNotice(processing.detail(data,'This presentation still needs an active Pro plan and enough AI Credits to continue.'),'error');await resumePendingIfPro();return false;}
+      throw new Error(processing.detail(data,'Unable to continue this presentation.'));
+    }catch(err){
+      const accepted=await processing.read('/api/v1/jobs/'+encodeURIComponent(job),{cache:'no-store'})
+        .then(response=>response.ok?response.json():null).catch(()=>null);
+      if(accepted&&['queued','processing'].includes(accepted.status)){
+        showNotice('Your saved presentation is processing. Open Workspace to track it.');
+        await resumePendingIfPro();
+        return true;
+      }
+      showNotice(processing.errorMessage(err,'The connection was interrupted. Check your saved job before trying again.'),'error');return false;
+    }
     finally{if(button)button.disabled=false;}
   }
 
@@ -320,7 +330,7 @@
     document.querySelector('#continue-card').hidden=false;
     const label=document.querySelector('#continue-status-label'),name=document.querySelector('#continue-job-name');
     try{
-      const res=await fetch('/api/v1/jobs/'+encodeURIComponent(jobId),{headers:{Accept:'application/json'},cache:'no-store'});
+      const res=await processing.read('/api/v1/jobs/'+encodeURIComponent(jobId),{headers:{Accept:'application/json'},cache:'no-store'});
       if(!res.ok){label.textContent='Preview unavailable for this account. Open Workspace to select a deck.';return;}
       const job=await res.json();
       if(String(job.id).toLowerCase()!==jobId)throw Error('Unexpected presentation');
@@ -340,6 +350,23 @@
       const plan=await readPlan();pricingPlan=plan;
       label.textContent=ready?(activePro(plan)?'Pro is active. Continue the remaining slides below.':'Your preview is saved. Pro is required to continue.'):'Check this presentation in Workspace.';
       const button=document.querySelector('#continue-now');
+      if(button)button.classList.add('hidden');
+      if(job.waiting_for_credits){
+        const required=Number(job.credit_required);
+        const available=Number(plan?.credits?.total);
+        const quote=Number.isFinite(available)?processing.creditStatus(required,available):null;
+        document.querySelector('#deck-context-status').textContent='WAITING FOR AI CREDITS';
+        document.querySelector('#deck-context-summary').textContent=quote?.blocked?quote.message:
+          'This saved presentation needs '+required+' AI Credits. Continue it without uploading again.';
+        label.textContent=activePro(plan)&&quote&&!quote.blocked?'Your balance is ready. Continue this presentation.':
+          quote?.message||'Check your current plan and balance before continuing.';
+        if(activePro(plan)&&quote&&!quote.blocked&&button){
+          button.classList.remove('hidden');
+          button.textContent='Resume saved presentation';
+          button.onclick=()=>void continuePreview(jobId);
+        }
+        return;
+      }
       if(ready&&activePro(plan)&&button){button.classList.remove('hidden');button.textContent='Continue '+remaining+' remaining slides →';button.onclick=()=>void continuePreview(jobId);}
     }catch(_){label.textContent='Unable to load your preview. Refresh or open Workspace.';}
   }
@@ -396,6 +423,7 @@
       );
 
       await renderPricingState();
+      await resumePendingIfPro();
 
       return;
     }

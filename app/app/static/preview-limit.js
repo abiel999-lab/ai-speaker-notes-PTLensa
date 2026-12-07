@@ -1,6 +1,10 @@
 (() => {
   'use strict';
   function view(detail, filename) {
+    if(detail.code==='slide_credits_insufficient'){
+      return {heading:'AI Credits needed',message:detail.message||'Add AI Credits to continue this saved presentation.',
+        reset:'',file:filename?'Selected file: '+filename:'',retry:false,upgrade:true};
+    }
     const quota = detail.code === 'free_weekly_limit', unavailable = detail.code === 'quota_unavailable';
     const limit = Number(detail.limit), validLimit = Number.isSafeInteger(limit) && limit > 0;
     const resetLabel = quota && window.NotePresoReset?.format(detail.resets_at);

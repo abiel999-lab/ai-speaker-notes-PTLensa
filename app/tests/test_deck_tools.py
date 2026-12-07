@@ -65,6 +65,7 @@ class Quota:
     def __init__(self):
         self.used = 0
         self.blocked = False
+        self.available = 1000
 
     def reserve_chat_message(self, owner):
         assert owner == "alice"
@@ -77,7 +78,7 @@ class Quota:
         self.used -= 1
 
     def account_snapshot(self, owner):
-        return {"plan": "pro"}
+        return {"plan": "pro", "credits": {"total": self.available}}
 
     def reserve_slide_credits(self, owner, *, credits, **kwargs):
         self.used += credits
@@ -103,6 +104,48 @@ def service(tmp_path):
 
 def files_for(data):
     return {"file": ("report.pptx", data, PPTX_TYPE)}
+
+
+def test_credit_check_covers_fixer_selection_and_blocks_before_ai(service, presentation):
+    client, headers, _, model, quota = service
+    quota.available = 2
+    base = "/api/v1/deck-tools/fix"
+    estimate = client.post(base + "/preflight", headers=headers, files=files_for(presentation))
+    assert estimate.status_code == 200
+    assert estimate.json() == {
+        "slides": 2, "required_credits": 2, "available_credits": 2,
+        "rates": {"gpt-6-luna": 1, "gpt-6.1-terra": 3},
+    }
+    url = base + "/jobs/" + str(uuid4())
+    response = client.post(url, headers=headers, files=files_for(presentation),
+                           data={"fix_mode": "improve", "model": "gpt-6.1-terra", "slides": "1,1"})
+    assert response.status_code == 402
+    assert response.json()["detail"]["required_credits"] == 3
+    assert response.json()["detail"]["shortfall_credits"] == 1
+    assert client.get(url).status_code == 404
+    assert not model.calls and quota.used == 0
+
+
+def test_update_credit_check_uses_new_slide_limit_and_preserves_exact_balance(service, presentation, monkeypatch):
+    client, headers, _, model, quota = service
+    quota.available = 3
+    base = "/api/v1/deck-tools/update"
+    quote = client.get(base + "/credits", params={"model": "gpt-6.1-terra", "max_new_slides": 1})
+    assert quote.status_code == 200
+    assert quote.json()["required_credits"] == quote.json()["available_credits"] == 3
+    model.answers = [{"add_slides": [{"title": "October update", "text": "More details", "template_slide": 1}],
+                      "copy_attachment": False}]
+    monkeypatch.setattr("app.api.deck_tools.render_fix_preview", lambda *_: {"items": [], "total": 0})
+    url = base + "/jobs/" + str(uuid4())
+    params = {"instruction": "Add an October update", "model": "gpt-6.1-terra", "max_new_slides": 2}
+    response = client.post(url, headers=headers, files=files_for(presentation), data=params)
+    assert response.status_code == 402
+    assert not model.calls and quota.used == 0
+    params["max_new_slides"] = 1
+    response = client.post(url, headers=headers, files=files_for(presentation), data=params)
+    assert response.status_code == 202
+    assert wait_for_job(client, url)["status"] == "completed"
+    assert quota.used == 3
 
 
 def decode_result(response):

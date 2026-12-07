@@ -23,9 +23,14 @@
   let autoContinueAfterAuth = false;
   let homePlan = null;
   let planRequest = null;
+  const processing = window.NotePresoProcessing;
+  function setHomeBusy(busy){
+    generate.disabled=busy;
+    window.NotePresoPreflight?.setBusy(form,busy);
+  }
   function loadHomePlan() {
     if (homePlan || planRequest) return;
-    planRequest = fetch('/api/v1/account/plan', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    planRequest = processing.read('/api/v1/account/plan', { headers: { Accept: 'application/json' }, cache: 'no-store' })
       .then(response => response.ok ? response.json() : null)
       .then(plan => {
         if (!['free', 'pro'].includes(plan?.plan)) return;
@@ -95,7 +100,7 @@
 
   async function authState(){
     try{
-      const res = await fetch('/api/v1/auth/me', {headers:{Accept:'application/json'}});
+      const res = await processing.read('/api/v1/auth/me', {headers:{Accept:'application/json'}});
       if(!res.ok) return null;
       const state = await res.json();
       csrfToken = state.csrf_token || null;
@@ -113,6 +118,7 @@
   function chooseFile(file){
     if(!file) return;
     currentFile = file;
+    window.NotePresoPreflight?.choose(form,file);
     fileTitle.textContent = file.name;
     fileMeta.textContent = `${formatBytes(file.size)} · ready for preview`;
     drop.classList.add('has-file');
@@ -209,18 +215,51 @@
     document.querySelector('#home-job-bar').style.width=pct+'%';
   }
 
-  async function pollJob(jobId){
+  async function pollJob(jobId,{awaitAcceptance=false}={}){
+    let missing=0;
     for(;;){
-      const res=await fetch(`/api/v1/jobs/${jobId}`,{headers:apiHeaders({Accept:'application/json'})});
-      if(res.status===401){ openModal(authModal); return; }
-      if(!res.ok) throw new Error('Unable to read presentation status.');
-      const job=await res.json();
+      const path=awaitAcceptance?'submissions/'+jobId:jobId;
+      let res,job;
+      try{
+        res=await processing.read('/api/v1/jobs/'+path,{headers:apiHeaders({Accept:'application/json'}),cache:'no-store'});
+        if(res.ok)job=await res.json();
+      }catch{}
+      if(!res||processing.transient.has(res.status)||(res.ok&&!job)){
+        setJobProgress('Reconnecting',null,'Connection interrupted. Reconnecting to check the job.');
+        await sleep(2500);continue;
+      }
+      if(res.status===401){openModal(authModal);setHomeBusy(false);return;}
+      if(res.status===404&&awaitAcceptance&&++missing<24){
+        setJobProgress('Checking submission',null,'Waiting for the server to confirm your PowerPoint…');
+        await sleep(1500);continue;
+      }
+      if(!res.ok){
+        if(res.status===404){sessionStorage.removeItem('np.activeNotesJob');sessionStorage.removeItem('np.notesAwaitingAcceptance');}
+        throw Error(res.status===404?'The server did not confirm this upload. Check Workspace before starting again.':'Unable to read presentation status.');
+      }
+      if(awaitAcceptance){
+        awaitAcceptance=false;
+        jobId=job.id;
+        sessionStorage.setItem('np.activeNotesJob',jobId);
+        sessionStorage.removeItem('np.notesAwaitingAcceptance');
+      }
+      if(['completed','failed'].includes(job.status))sessionStorage.removeItem('np.activeNotesJob');
+      if(job.waiting_for_credits){
+        setHomeBusy(false);
+        sessionStorage.setItem('notepreso.pendingJob',job.id);
+        const detail={code:'slide_credits_insufficient',message:job.error};
+        window.NotePresoLimit.home(limitModal,detail,job.original_filename,
+          '/pricing?job='+encodeURIComponent(job.id)+'&reason=credits#topups');
+        setJobProgress('Waiting for AI Credits',job.original_filename,job.error);
+        openModal(limitModal);
+        return;
+      }
       const status = job.status === 'completed'
         ? (homePlan === 'pro' ? 'Notes ready' : 'Preview ready')
         : job.status === 'queued' ? 'Waiting to start' : job.status === 'processing' ? 'Processing' : job.status;
       setJobProgress(status, job.original_filename, window.notePresoJobSummary(job), window.notePresoSlideProgress(job));
       if(job.status==='completed'){
-        generate.disabled=false;
+        setHomeBusy(false);
         document.querySelector('#home-job-result').classList.remove('hidden');
         document.querySelector('#home-job-actions').classList.remove('hidden');
         document.querySelector('#home-job-generated').textContent=String(job.generated_notes_count||0);
@@ -236,7 +275,7 @@
         sessionStorage.setItem('notepreso.lastPreviewJob',job.id);
         return;
       }
-      if(job.status==='failed'){ generate.disabled=false; throw new Error(job.error||'Processing could not finish.'); }
+      if(job.status==='failed'){ setHomeBusy(false); throw new Error(job.error||'Processing could not finish.'); }
       await sleep(900);
     }
   }
@@ -251,13 +290,17 @@
       return;
     }
     if(window.NotePresoPreflight&&!(await window.NotePresoPreflight.confirm(form,currentFile)))return;
-    generate.disabled=true;
+    setHomeBusy(true);
     document.querySelector('#home-job > .notes-preview')?.remove();
     document.querySelector('#home-job-result')?.classList.add('hidden');
     document.querySelector('#home-job-actions')?.classList.add('hidden');
     setJobProgress('Uploading',currentFile.name,'Uploading and validating your PowerPoint…');
     const data=new FormData(form);
     data.set('file',currentFile,currentFile.name);
+    const submissionId=crypto.randomUUID();
+    data.set('client_job_id',submissionId);
+    sessionStorage.setItem('np.activeNotesJob',submissionId);
+    sessionStorage.setItem('np.notesAwaitingAcceptance',submissionId);
     const upload=window.NotePresoUpload.indicator(document.querySelector('#home-job-message'));
     let uploadPhase='upload';
     try{
@@ -266,14 +309,18 @@
         upload.update(progress);
         setJobProgress(progress.phase==='upload'?'Uploading':'Validating',currentFile.name,
           window.NotePresoUpload.describe(progress,'Upload complete. Validating the PowerPoint before processing…'));
-      });
+      }).catch(()=>null);
       upload.hide();
+      if(!res||res.status===409||res.status>=500){
+        uploadPhase='processing';
+        await pollJob(submissionId,{awaitAcceptance:true});return;
+      }
+      if(res.status>=400){sessionStorage.removeItem('np.activeNotesJob');sessionStorage.removeItem('np.notesAwaitingAcceptance');}
       if(res.status===413)throw Error('This file exceeds the upload size limit.');
-      if(res.status>=500)throw Error('The server could not confirm this submission. Check your workspace before retrying.');
       let payload={}; try{payload=await res.json();}catch(_){payload={};}
       if(res.status===401){ autoContinueAfterAuth=true; openModal(authModal); return; }
       if(res.status===402){
-        generate.disabled=false;
+        setHomeBusy(false);
 
         const detail=(
           payload
@@ -285,7 +332,7 @@
         const pending=String(detail.job_id||'');
         currentJobId=pending||null;
         if(pending)sessionStorage.setItem('notepreso.pendingJob',pending);
-        const href=pending?`/pricing?job=${encodeURIComponent(pending)}&reason=credits`:'/pricing?reason='+encodeURIComponent(detail.code||'limit');
+        const href=pending?`/pricing?job=${encodeURIComponent(pending)}&reason=credits#topups`:'/pricing?reason='+encodeURIComponent(detail.code||'limit');
         const limitState=window.NotePresoLimit.home(limitModal,detail,currentFile?.name,href);
         setJobProgress(detail.code==='free_weekly_limit'?'Free limit reached':detail.code==='quota_unavailable'?'Please try again':'Choose a plan',currentFile.name,limitState.message);
         openModal(limitModal);
@@ -293,11 +340,14 @@
       }
       if(!res.ok) throw new Error(payload.detail||'Upload failed.');
       uploadPhase='processing';
+      if(!payload.id){await pollJob(submissionId,{awaitAcceptance:true});return;}
+      sessionStorage.setItem('np.activeNotesJob',payload.id);
+      sessionStorage.removeItem('np.notesAwaitingAcceptance');
       currentJobId=payload.id;
       sessionStorage.setItem('notepreso.pendingJob',payload.id);
       await pollJob(payload.id);
     }catch(error){
-      generate.disabled=false;
+      setHomeBusy(false);
       setJobProgress((error.phase||uploadPhase)==='upload'?'Upload failed':(error.phase||uploadPhase)==='analysis'?'Validation failed':'Processing failed',
         currentFile.name,error.message||'Something went wrong.');
     }finally{upload.remove();}

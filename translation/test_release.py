@@ -1,4 +1,4 @@
-import os,tempfile,unittest,json
+import io,os,tempfile,unittest,json,zipfile
 from pathlib import Path
 from unittest.mock import patch
 os.environ['TRANSLATION_STORAGE']=tempfile.mkdtemp()
@@ -9,8 +9,8 @@ class AccessTests(unittest.TestCase):
  def setUp(self):
   self.client=TestClient(m.app,base_url=m.ORIGIN)
   self.owner='00000000-0000-0000-0000-000000000001'
-  self.plan='pro'
-  self.billing=patch.object(m,'billing',side_effect=lambda *a,**kw:{'account':{'plan':self.plan}}).start()
+  self.plan='pro';self.credits=0
+  self.billing=patch.object(m,'billing',side_effect=lambda *a,**kw:{'account':{'plan':self.plan,'credits':{'total':self.credits}}}).start()
  def tearDown(self):patch.stopall()
  def login(self,owner=None):
   token,who=m.SESSIONS.issue(owner or self.owner,subject=owner or self.owner,terms_version='translation-v1')
@@ -65,5 +65,27 @@ class AccessTests(unittest.TestCase):
   who=self.login()
   r=self.client.post('/api/jobs',params={'filename':'test.pptx','job_id':self.owner,'target':'invalid'},headers={'Origin':m.ORIGIN,'X-CSRF-Token':who.csrf})
   self.assertEqual(r.status_code,400)
+
+ def test_slide_credit_preflight_and_exact_balance_before_enqueue(self):
+  from uuid import uuid4
+  who=self.login();headers={'Origin':m.ORIGIN,'X-CSRF-Token':who.csrf}
+  buffer=io.BytesIO()
+  with zipfile.ZipFile(buffer,'w') as archive:
+   archive.writestr('ppt/presentation.xml',f'<p:presentation xmlns:p="{m.P}"><p:sldIdLst><p:sldId id="256"/><p:sldId id="257"/></p:sldIdLst></p:presentation>')
+  data=buffer.getvalue();self.credits=1;filename={'filename':'credit-check.pptx'}
+  response=self.client.post('/api/jobs/preflight',params=filename,content=data,headers=headers)
+  self.assertEqual(response.status_code,200)
+  self.assertEqual(response.json(),{'slides':2,'required_credits':2,'available_credits':1})
+  job=str(uuid4())
+  with patch.object(m,'enqueue') as enqueue:
+   response=self.client.post('/api/jobs',params={**filename,'job_id':job},content=data,headers=headers)
+   self.assertEqual(response.status_code,402)
+   self.assertEqual(response.json()['detail']['shortfall_credits'],1)
+   self.assertEqual(self.client.get('/api/jobs/'+job).status_code,404)
+   enqueue.assert_not_called()
+   self.credits=2
+   response=self.client.post('/api/jobs',params={**filename,'job_id':job},content=data,headers=headers)
+   self.assertEqual(response.status_code,200)
+   enqueue.assert_called_once_with(job)
 
 if __name__=='__main__':unittest.main()

@@ -156,7 +156,8 @@ def _pages(text):
 
 
 def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None,
-                append_only=False, image_model=None, progress=lambda *_: None, charge=lambda _: None):
+                append_only=False, image_model=None, max_new_slides=None, progress=lambda *_: None,
+                charge=lambda _: None):
     deck = open_deck(path)
     originals = list(deck.slides)
     progress("Planning new slides from your instructions and references…")
@@ -171,6 +172,8 @@ def update_deck(path, *, client, model, instruction, language, attachment, attac
         client, model=model, schema=AppendPlan if append_only else UpdatePlan,
         instructions=(
             task +
+            (f"Add at most {max_new_slides} new slides in total, including any appendix. "
+             if max_new_slides is not None else "") +
             "Use only facts supported by the brief, slides, and references. "
             "Apply the requested language to new text; null means follow the deck unless the instruction specifies another. "
             "Choose template_slide as the original slide whose design best fits the content; prefer a body slide, "
@@ -213,6 +216,8 @@ def update_deck(path, *, client, model, instruction, language, attachment, attac
     if append_only:
         if not added:
             raise EditError("No new slides were planned. Describe the slides you want to add.")
+        if max_new_slides is not None and added > max_new_slides:
+            raise EditError(f"The update needs {added} new slides. Increase the slide limit or shorten the request.")
         charge(added)
     fallback = next((slide for slide in reversed(originals) if slide.element.get("show") != "0"), originals[-1])
     images = 0

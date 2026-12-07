@@ -1,5 +1,5 @@
 import {snapshotDocumentAssets} from './document-workflow.js';
-import {loadDocumentPlan} from './document-plan.js';
+import {isFullCopy,loadDocumentPlan} from './document-plan.js';
 import { createQuote,acceptQuote,usesPlatform } from "./platform-generation.js";
 import { snapshotCoverBranding } from "./cover-logo-routes.js";
 import { validateCreativeRequest } from "../core/creative.js";
@@ -18,12 +18,15 @@ import { validateScene } from "../core/fidelity.js";
 import { suggestSlideLayout } from "../core/slide-assistant.js";
 export function registerGenerationRoutes(app, repo, runner, cfg) {
     registerTemplateText(app, repo, runner, cfg);
+    const deterministic = async (project,settings) => isFullCopy(project.workspace) ||
+        (project.workspace?.kind==='document' && (await loadDocumentPlan(project,cfg.root,settings))?.version===2);
     app.post('/api/projects/:id/quote',async(req,reply)=>{
         const p=await repo.getProject(req.params.id,req.user.id);if(!p)return reply.code(404).send({error:'PROJECT_NOT_FOUND'});
-        const body=z.object({settings:settingsSchema}).strict().parse(req.body);
+        const body=z.object({settings:settingsSchema,showBlocked:z.boolean().optional()}).strict().parse(req.body);
         body.settings.documentMode=p.workspace?.kind==='document';
-        if(body.settings.creationMode==='creative')body.settings.useAI=true;
-        return createQuote(p,body.settings,req.user,cfg);
+        if(await deterministic(p,body.settings)){body.settings.useAI=false;body.settings.model='gpt-6-luna';}
+        else if(body.settings.creationMode==='creative')body.settings.useAI=true;
+        return createQuote(p,body.settings,req.user,cfg,{showBlocked:body.showBlocked});
     });
     async function assetExists(projectId, settings, plan) {
         const ids = new Set();
@@ -40,7 +43,7 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
         for (const id of ids)
             await fs.access(path.join(cfg.root, "assets", projectId, id + ".jpg"));
     }
-    async function queue(p, settings, reply, manual, acceptedQuote, derived=false) {
+    async function queue(p, settings, reply, manual, acceptedQuote, derived=false, generationId) {
         try {
             await assetExists(p.id, settings, manual);
         }
@@ -52,7 +55,7 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
         const billing = user ? acceptQuote(acceptedQuote,p,settings,user,cfg) : undefined;
         const coverBranding = await snapshotCoverBranding(repo, cfg, p, settings);
         const documentAssets=await snapshotDocumentAssets(p,cfg.root);
-        const documentPlan=await loadDocumentPlan(p,cfg.root);
+        const documentPlan=await loadDocumentPlan(p,cfg.root,settings);
         if(documentPlan){
             const actual=new Map(documentAssets.map(a=>[a.assetId,a]));
             if(actual.size!==documentPlan.assets.length||documentPlan.assets.some(a=>actual.get(a.assetId)?.hash!==a.hash||actual.get(a.assetId)?.sourceId!==a.sourceId))throw Error('DOCUMENT_PLAN_REQUIRED');
@@ -62,7 +65,7 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
             ...(settings.documentMode?{documentAssets,documentPlan}:{}),
             ...(coverBranding ? { coverBranding } : {}),
             ...(billing ? { billing } : {}),
-            id: randomUUID(),
+            id: generationId || randomUUID(),
             projectId: p.id,
             ownerId: p.ownerId,
             source: p.source,
@@ -80,6 +83,12 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
             await repo.admitJob(job, cfg.oidc ? usageLimits(cfg) : undefined, !manual && settings.useAI && !!cfg.key);
         }
         catch (e) {
+            if (generationId) {
+                const existing = await repo.job(generationId, p.ownerId);
+                if (existing?.projectId === p.id && existing.sourceHash === job.sourceHash) {
+                    return reply.code(202).send({generation:{id:existing.id,status:existing.status}});
+                }
+            }
             if (e.code === "23505" ||
                 (e instanceof Error &&
                     e.message.startsWith("UNIQUE constraint failed: generations.project_id")))
@@ -98,16 +107,27 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
             .code(202)
             .send({ generation: { id: job.id, status: job.status } });
     }
-    app.post("/api/projects/:id/generate", { config: { rateLimit: { max: 12, timeWindow: "1 hour" } } }, async (req, reply) => {
+    app.post("/api/projects/:id/generate", { config: { rateLimit: false } }, async (req, reply) => {
         const p = await repo.getProject(req.params.id, req.user.id);
         if (!p)
             return reply.code(404).send({ error: "PROJECT_NOT_FOUND" });
         const body = z
-            .object({ settings: settingsSchema, plan: manualPlanSchema.optional(), acceptedQuote:z.string().max(5000).optional() })
+            .object({settings:settingsSchema,plan:manualPlanSchema.optional(),acceptedQuote:z.string().max(5000).optional(),generationId:z.string().uuid().optional()})
             .strict()
             .parse(req.body);
+        if(body.generationId){
+            const existing=await repo.job(body.generationId,req.user.id);
+            if(existing?.projectId===p.id && existing.sourceHash===p.sourceHash){
+                return reply.code(202).send({generation:{id:existing.id,status:existing.status}});
+            }
+            if(existing)return reply.code(409).send({error:"PROJECT_CONFLICT"});
+        }
         body.settings.documentMode=p.workspace?.kind==='document';
-        if (body.settings.creationMode === "creative") {
+        if (await deterministic(p,body.settings)) {
+            if (body.plan) throw Error("CREATIVE_READ_ONLY");
+            body.settings.useAI=false;
+            body.settings.model="gpt-6-luna";
+        } else if (body.settings.creationMode === "creative") {
             if (body.plan)
                 throw new Error("CREATIVE_READ_ONLY");
             if (!cfg.key)
@@ -119,7 +139,7 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
         }
         if (body.plan)
             validatePlan(parseSource(p.source, body.settings.mode), body.plan);
-        return queue(p, body.settings, reply, body.plan,body.acceptedQuote);
+        return queue(p,body.settings,reply,body.plan,body.acceptedQuote,false,body.generationId);
     });
     async function readyContext(req, reply) {
         const job = await repo.job(req.params.id, req.user.id);

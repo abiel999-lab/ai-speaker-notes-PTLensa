@@ -39,6 +39,38 @@
   let pending = false;
   let historyVersion = 0;
   let historyOffset = 0;
+  const processing = window.NotePresoProcessing;
+  const allowanceLabel = document.querySelector('#qa-allowance');
+  const refreshAllowance = document.querySelector('#qa-refresh-allowance');
+  let allowancePending = false;
+
+  async function checkAllowance() {
+    if (allowancePending) return false;
+    allowancePending = true;
+    generate.disabled = true;
+    refreshAllowance.hidden = true;
+    allowanceLabel.textContent = 'Checking your AI chat allowance…';
+    try {
+      const response = await processing.read('/api/v1/account/plan',{cache:'no-store'});
+      const plan = response.ok && await response.json();
+      const remaining = plan?.remaining?.chat_messages;
+      if (remaining !== null && !Number.isInteger(remaining)) throw Error('Your AI chat allowance could not be confirmed.');
+      if (remaining === 0) {
+        allowanceLabel.textContent = 'Your AI chat allowance has been used. Wait for the next period or view your plan.';
+        refreshAllowance.hidden = false;
+        return false;
+      }
+      allowanceLabel.textContent = (remaining === null ? '' : remaining+' AI chat messages available. ')+'Uses one message on success.';
+      generate.disabled = pending;
+      return true;
+    } catch (error) {
+      allowanceLabel.textContent = processing.errorMessage(error);
+      refreshAllowance.hidden = false;
+      return false;
+    } finally {allowancePending=false;}
+  }
+  refreshAllowance.addEventListener('click',()=>void checkAllowance());
+  window.addEventListener('online',()=>{if(!panel.hidden&&!pending)void checkAllowance();});
 
   function modelOption(id) {
     return [...model.options].find(option => option.value === id);
@@ -92,7 +124,7 @@
     more.disabled = true;
     if (!historyList.childElementCount) historyStatus.textContent = 'Loading Q&A jobs…';
     try {
-      const response = await fetch('/api/v1/deck-tools/qa/jobs?offset=' + offset, {cache:'no-store', signal:AbortSignal.timeout(12000)});
+      const response = await processing.read('/api/v1/deck-tools/qa/jobs?offset=' + offset,{cache:'no-store'});
       if (!response.ok) throw Error();
       const page = await response.json();
       if (version !== historyVersion) return;
@@ -141,7 +173,7 @@
     qaLimit.hidden = panel.hidden;
     historyPane.hidden = panel.hidden;
     notesHistory.hidden = !panel.hidden;
-    if (!panel.hidden) void loadHistory();
+    if (!panel.hidden) {void loadHistory();void checkAllowance();}
     syncSource();
     const url = new URL(location.href);
     if (!panel.hidden) url.searchParams.set('tool', 'qa');
@@ -206,7 +238,7 @@
   });
 
   generate.addEventListener('click', async () => {
-    if (pending) return;
+    if (pending || generate.disabled || !(await checkAllowance())) return;
     const selected = transferredFile || file.files[0];
     if (!sourceJob && !selected) {
       show('Choose a PowerPoint first.', 'error');
@@ -282,12 +314,12 @@
       if (!panel.hidden) heading.focus();
       window.loadAccountPlan?.();
     } catch (error) {
-      show(error.message, 'error');
+      show(processing.errorMessage(error), 'error');
     } finally {
       pending = false;
       progress.hidden = true;
       controls.forEach(control => { control.disabled = false; });
-      if (!panel.hidden) void loadHistory();
+      if (!panel.hidden) {void loadHistory();void checkAllowance();}
     }
   }
 

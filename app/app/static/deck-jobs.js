@@ -1,4 +1,45 @@
 (() => {
+  const transient = new Set([408, 425, 429, 500, 502, 503, 504]);
+  const connectionMessage = 'The connection was interrupted. Try again when it is back.';
+  const pricing = '/pricing#topups';
+
+  function errorMessage(error, fallback = connectionMessage) {
+    return error?.name === 'TypeError' || error?.name === 'TimeoutError'
+      ? fallback : error?.message || fallback;
+  }
+
+  function detail(data, fallback) {
+    return typeof data?.detail === 'string' ? data.detail : data?.detail?.message || fallback;
+  }
+
+  async function read(url, options = {}, {repeatable = false, timeout = 10000} = {}) {
+    const retry = /^(GET|HEAD)$/i.test(options.method || 'GET') || repeatable;
+    for (let attempt = 0; ; attempt++) {
+      const limit = AbortSignal.timeout(timeout);
+      const signal = options.signal ? AbortSignal.any([options.signal, limit]) : limit;
+      try {
+        const response = await fetch(url, {...options, signal});
+        if (!retry || attempt === 2 || !transient.has(response.status)) return response;
+      } catch (error) {
+        if (!retry || attempt === 2 || options.signal?.aborted) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 350 * 2 ** attempt));
+    }
+  }
+
+  function creditStatus(required, available) {
+    const remaining = available - required;
+    if (remaining < 0) {
+      return {blocked:true, message:`This needs ${required} AI Credits. You have ${available}. Add ${-remaining} more to continue.`};
+    }
+    return {blocked:false, message:required > 0 && remaining <= 10
+      ? `Low balance: ${remaining} AI Credits would remain after this job.` : ''};
+  }
+
+  window.NotePresoProcessing = {read, detail, errorMessage, creditStatus, pricing, transient};
+})();
+
+(() => {
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const path = (kind, id) => '/api/v1/deck-tools/' + kind + '/jobs/' + id;
@@ -26,7 +67,7 @@
   }
   async function readError(response, fallback) {
     const data = await response.json().catch(() => null);
-    return typeof data?.detail === 'string' ? data.detail : fallback;
+    return typeof data?.detail === 'string' ? data.detail : data?.detail?.message || fallback;
   }
   async function poll(kind, id, onStatus, {missingLimit = 24, scope} = {}) {
     let missing = 0;

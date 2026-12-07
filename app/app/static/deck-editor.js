@@ -1,4 +1,5 @@
 (() => {
+  const processing = window.NotePresoProcessing;
   const account = document.querySelector('[data-deck-account]');
   if (account) {
     const balance = account.querySelector('[data-deck-balance]');
@@ -8,7 +9,7 @@
     async function loadCredits() {
       refresh.disabled = true;
       try {
-        const response = await fetch('/api/v1/account/plan', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+        const response = await processing.read('/api/v1/account/plan', {cache:'no-store'});
         if (!response.ok) throw Error();
         const {credits} = await response.json();
         balance.textContent = 'AI Credits · ' + numbers.format(credits.total) + ' available';
@@ -36,7 +37,8 @@
     const summary = workspace.querySelector('[data-deck-summary]');
     const download = workspace.querySelector('#deck-download');
     const login = workspace.querySelector('#deck-editor-signin');
-    const button = [...form.elements].find(control => control.type === 'submit');
+    const buttons = [...form.elements].filter(control => control.type === 'submit');
+    const button = buttons[0];
     const kind = workspace.dataset.tool;
     const jobs = window.NotePresoDeckJobs;
     const scope = workspace.dataset.draftOwner && workspace.dataset.draft
@@ -68,6 +70,141 @@
     let historyOffset = 0;
     let previewJob = null;
 
+    const quotePanel = workspace.querySelector('[data-deck-credits]');
+    const quoteMessage = workspace.querySelector('[data-deck-quote]');
+    const checkCredits = workspace.querySelector('[data-deck-check]');
+    const topup = workspace.querySelector('[data-deck-topup]');
+    const range = workspace.querySelector('[data-fix-slides] input');
+    const model = form.elements.model;
+    const maxSlides = form.elements.max_new_slides;
+    let working = false;
+    let checking = false;
+    let fileQuote = null;
+    let quote = null;
+    let quoteError = '';
+    let revision = 0;
+    const usesCredits = () => !isFix || mode.value === 'improve';
+
+    function selectedCount(total) {
+      if (!range.value.trim()) return total;
+      const selectedSlides = new Set();
+      for (const part of range.value.split(',')) {
+        const match = part.match(/^\s*(\d{1,3})(?:\s*-\s*(\d{1,3}))?\s*$/);
+        const first = Number(match?.[1]);
+        const end = Number(match?.[2] || first);
+        if (!match || first < 1 || end < first || end > Math.min(250,total)) {
+          throw Error('Enter slide numbers or ranges within your PowerPoint, for example 1, 3-5.');
+        }
+        for (let number=first;number<=end;number++) selectedSlides.add(number);
+      }
+      return selectedSlides.size;
+    }
+
+    function renderQuote() {
+      let result;
+      let message = quoteError || (selected ? 'Check your file and credits to continue.' : 'Choose a PowerPoint first.');
+      if (checking) message = 'Checking the slide count and your AI Credit balance…';
+      if (!checking && quote && usesCredits()) {
+        try {
+          const slides = isFix ? selectedCount(quote.slides) : quote.slides;
+          const required = isFix ? slides * quote.rates[model.value] : quote.required_credits;
+          result = processing.creditStatus(required,quote.available_credits);
+          message = (isFix?'':'Up to ')+slides+' slides · '+required+' AI Credits · '+quote.available_credits+' available';
+          if (result.message) message += '. '+result.message;
+        } catch (error) {message=error.message;}
+      }
+      quotePanel.hidden = !usesCredits();
+      quoteMessage.textContent = message;
+      quoteMessage.setAttribute('role',result?.blocked||quoteError?'alert':'status');
+      checkCredits.textContent = quote ? 'Refresh balance' : 'Check file and credits';
+      checkCredits.disabled = working || checking || !selected;
+      topup.hidden = !result?.blocked;
+      const blocked = usesCredits() && (!selected || checking || !result || result.blocked);
+      buttons.forEach(control=>{control.disabled=working||blocked;});
+      return !blocked;
+    }
+
+    async function refreshQuote() {
+      if (!selected || !usesCredits()) return renderQuote();
+      if (working || checking) return false;
+      const current = ++revision;
+      const input = selected;
+      const choice = model.value;
+      const limit = maxSlides?.value;
+      if (!isFix && !maxSlides.validity.valid) {
+        quote = null;
+        quoteError = 'Choose a maximum between 1 and 249 new slides.';
+        return renderQuote();
+      }
+      checking = true;
+      quoteError = '';
+      renderQuote();
+      try {
+        let next;
+        if (isFix) {
+          if (!fileQuote) {
+            const response = await processing.read('/api/v1/auth/me',{cache:'no-store'});
+            const identity = response.ok && await response.json();
+            if (!identity || (identity.auth_enabled&&!identity.authenticated)) {
+              login.hidden=false;
+              throw Error('Sign in to check your file and AI Credits.');
+            }
+            const body=new FormData();
+            body.append('file',input);
+            const upload=await window.NotePresoUpload.request('/api/v1/deck-tools/fix/preflight',{
+              body, headers:{'X-CSRF-Token':identity.csrf_token||'','X-Requested-With':'fetch'}, timeout:180000,
+            },progress=>{if(revision===current)quoteMessage.textContent=window.NotePresoUpload.describe(progress);});
+            const data=await upload.json().catch(()=>null);
+            if (!upload.ok || !data?.rates) throw Error(processing.detail(data,'Could not check this PowerPoint.'));
+            if (revision!==current) return false;
+            fileQuote=data;
+            next=data;
+          } else {
+            const response=await processing.read('/api/v1/account/plan',{cache:'no-store'});
+            const account=response.ok && await response.json();
+            if (typeof account?.credits?.total !== 'number') throw Error('Your balance could not be confirmed.');
+            next={...fileQuote,available_credits:account.credits.total};
+          }
+        } else {
+          const params=new URLSearchParams({model:choice,max_new_slides:limit});
+          const response=await processing.read('/api/v1/deck-tools/update/credits?'+params,{cache:'no-store'});
+          const data=await response.json().catch(()=>null);
+          if (!response.ok || typeof data?.required_credits !== 'number') throw Error(processing.detail(data,'Your balance could not be confirmed.'));
+          next=data;
+        }
+        if (current===revision) quote=next;
+      } catch (error) {
+        if (current===revision) {
+          quote=null;
+          quoteError=processing.errorMessage(error,'Connection interrupted while checking credits. Try the check again.');
+        }
+      } finally {
+        if (current===revision) checking=false;
+      }
+      return renderQuote();
+    }
+
+    function invalidateQuote({resetFile=false}={}) {
+      revision++;
+      checking=false;
+      quote=null;
+      quoteError='';
+      if (resetFile) fileQuote=null;
+      renderQuote();
+    }
+
+    checkCredits.addEventListener('click',()=>void refreshQuote());
+    window.addEventListener('online',()=>{if(selected&&!working&&usesCredits())void refreshQuote();});
+    if (isFix) {
+      range.addEventListener('input',renderQuote);
+      model.addEventListener('change',renderQuote);
+    } else {
+      const changeQuote = () => {invalidateQuote(); void refreshQuote();};
+      model.addEventListener('change',changeQuote);
+      maxSlides.addEventListener('input',invalidateQuote);
+      maxSlides.addEventListener('change',changeQuote);
+    }
+
     function validFile(next) {
       const extension = isFix && mode.value === 'repair' ? /\.pptx?$/i : /\.pptx$/i;
       return extension.test(next.name) && next.size && next.size <= Number(file.dataset.maxMb) * 1024 ** 2;
@@ -93,6 +230,7 @@
           : 'No AI Credits used. Your original stays in place.';
       button.textContent = fixModes[mode.value];
       if (selected && !validFile(selected)) setFile(null);
+      else renderQuote();
     }
 
     function showSlide() {
@@ -214,23 +352,25 @@
       drop.toggleAttribute('data-selected', Boolean(selected));
       source.textContent = selected?.name || 'Choose or drop a PowerPoint';
       browse.textContent = selected ? 'Replace' : 'Browse';
+      invalidateQuote({resetFile:true});
+      if (selected && !isFix) void refreshQuote();
       if (persist) saveDraft('powerpoint', selected);
     }
 
     file.addEventListener('change', () => setFile(file.files[0]));
     document.addEventListener('notepreso:deck', event => {
       if (loadingDraft) pendingHandoff = event.detail;
-      else if (!button.disabled && !selected) setFile(event.detail);
+      else if (!working && !selected) setFile(event.detail);
     });
     drop.addEventListener('dragover', event => {
       event.preventDefault();
-      if (!button.disabled) drop.setAttribute('data-drag', '');
+      if (!working) drop.setAttribute('data-drag', '');
     });
     drop.addEventListener('dragleave', () => drop.removeAttribute('data-drag'));
     drop.addEventListener('drop', event => {
       event.preventDefault();
       drop.removeAttribute('data-drag');
-      if (!button.disabled && event.dataTransfer.files.length) {
+      if (!working && event.dataTransfer.files.length) {
         file.value = '';
         setFile(event.dataTransfer.files[0]);
       }
@@ -317,7 +457,9 @@
       clearResult();
       login.hidden = true;
       const controls = [...form.elements].filter(control => !control.disabled);
+      working=true;
       controls.forEach(control => { control.disabled = true; });
+      renderQuote();
       if (progress) {
         progress.removeAttribute('value');
         progress.hidden = false;
@@ -330,10 +472,13 @@
           else progress.removeAttribute('value');
         }));
       } catch (error) {
-        show(error.message, 'error');
+        show(processing.errorMessage(error), 'error');
       } finally {
+        working=false;
         controls.forEach(control => { control.disabled = false; });
         form.removeAttribute('aria-busy');
+        if (selected && usesCredits()) void refreshQuote();
+        else renderQuote();
         if (progress) {
           progress.hidden = true;
           if (isFix) void loadFixHistory();
@@ -370,9 +515,15 @@
         show('Choose up to five reference files totaling at most 50 MB.', 'error');
         return;
       }
+      if (usesCredits()) {
+        const expected = revision + 1;
+        if (!await refreshQuote() || revision !== expected ||
+            body.get('file') !== selected || body.get('model') !== model.value ||
+            (isFix ? body.get('slides') !== range.value : body.get('max_new_slides') !== maxSlides.value)) return;
+      }
       await work(async onStatus => {
         onStatus('Checking your session…');
-        const response = await fetch('/api/v1/auth/me', {cache:'no-store', signal:AbortSignal.timeout(15000)});
+        const response = await processing.read('/api/v1/auth/me', {cache:'no-store'});
         if (!response.ok) throw new Error('Your session could not be checked. Try again.');
         const account = await response.json();
         if (account.auth_enabled && !account.authenticated) {
@@ -421,6 +572,7 @@
         return jobs.start(kind, packet, headers, onStatus, scope, options);
       });
     });
+    renderQuote();
     function resumeJob() {
       const requested = isFix ? null : new URLSearchParams(location.search).get('update_job');
       const direct = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requested || '');

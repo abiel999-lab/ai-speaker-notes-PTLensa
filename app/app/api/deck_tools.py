@@ -393,6 +393,68 @@ def requested_slides(value: str) -> list[int]:
     return sorted(slides)
 
 
+def slide_credit_quote(request: Request, owner: str, model: QAModel, count: int) -> dict:
+    snapshot = request.app.state.entitlements.account_snapshot(owner)
+    if snapshot["plan"] != "pro" and request.app.state.settings.auth_enabled:
+        raise HTTPException(402, "An active Pro plan is required for this AI tool.")
+    required = credits_for_slides(model, count)
+    return {
+        "slides": count,
+        "required_credits": required,
+        "available_credits": int(snapshot.get("credits", {}).get("total") or 0),
+    }
+
+
+def checked_slide_count(path: Path, selected: list[int]) -> int:
+    try:
+        count = len(open_deck(path).slides)
+    except EditError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if selected and selected[-1] > count:
+        raise HTTPException(422, "The selected range extends past the last slide.")
+    return len(selected) if selected else count
+
+
+@router.post("/fix/preflight")
+def quote_fixer(
+    request: Request, file: UploadFile = File(...),
+):
+    owner = tool_identity(request, "fix", mutate=True).owner_key
+    with deck_slot(), uploaded_pptx(request, file) as source:
+        count = checked_slide_count(source, [])
+    result = slide_credit_quote(request, owner, OpenAIModel.gpt_6_luna, count)
+    result["rates"] = {
+        model.value: credits_for_slides(model, 1)
+        for model in (OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra)
+    }
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/update/credits")
+def quote_update(
+    request: Request, model: QAModel,
+    max_new_slides: int = Query(ge=1, le=249),
+):
+    owner = tool_identity(request, "update").owner_key
+    return JSONResponse(
+        slide_credit_quote(request, owner, model, max_new_slides),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+def require_slide_balance(quote: dict) -> None:
+    required = quote["required_credits"]
+    available = quote["available_credits"]
+    if required > available:
+        raise HTTPException(402, {
+            "code": "slide_credits_insufficient",
+            "message": f"This job needs {required} AI Credits, but only {available} are available.",
+            "required_credits": required,
+            "available_credits": available,
+            "shortfall_credits": required - available,
+        })
+
+
 def finish_task(request: Request, owner: str, path: Path, record: dict, options: dict) -> None:
     stage = "setup"
     try:
@@ -442,6 +504,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                     attachment="\n\n".join(sources) or None, attachment_excerpt=excerpt or None,
                     append_only=modern, progress=progress,
                     image_model=service.settings.openai_deck_image_model if modern and options["generate_images"] else None,
+                    max_new_slides=options.get("max_new_slides"),
                     charge=lambda count: guards.enter_context(deck_credits(request, owner, record, count)),
                 )
                 save_output(edited, path / "result.pptx")
@@ -458,7 +521,8 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
         category = "INTERNAL_ERROR"
         http_status = None
         if isinstance(exc, HTTPException):
-            category, error, http_status = "HTTP_ERROR", exc.detail, exc.status_code
+            error = exc.detail.get("message", "The job could not finish.") if isinstance(exc.detail, dict) else exc.detail
+            category, http_status = "HTTP_ERROR", exc.status_code
         elif isinstance(exc, (EditError, DocumentError, DeckAIError)):
             if isinstance(exc, DeckAIError):
                 category = "AI_REQUEST"
@@ -503,6 +567,7 @@ def start_task(
     fix_mode: FixMode | None = Form(None),
     draft: str = Form("", max_length=36),
     generate_images: bool = Form(False),
+    max_new_slides: int | None = Form(None, ge=1, le=249),
 ):
     identity = tool_identity(request, kind, mutate=True)
     owner = identity.owner_key
@@ -541,6 +606,8 @@ def start_task(
             raise HTTPException(422, "Choose a formatting change or enter an instruction.")
     if kind == "update" and not instruction:
         raise HTTPException(422, "Describe the update you want.")
+    if max_new_slides is not None and (kind != "update" or model is None):
+        raise HTTPException(422, "A new-slide limit applies to AI Deck Update.")
     source_job = _owned_job(request, str(job_id)) if job_id is not None else None
     if not _slots.acquire(blocking=False):
         raise HTTPException(429, "Another deck job is processing. Try again shortly.")
@@ -556,6 +623,14 @@ def start_task(
             raise HTTPException(409, "This submission already exists. Check its status.") from None
         if file is not None:
             with uploaded_pptx(request, file, repair=fix_mode == "repair", update=kind == "update") as staged:
+                if request.app.state.settings.auth_enabled and fix_mode == "improve":
+                    count = checked_slide_count(staged, selected_slides)
+                    require_slide_balance(slide_credit_quote(request, owner, model or OpenAIModel.gpt_6_luna, count))
+                elif request.app.state.settings.auth_enabled and kind == "update" and model:
+                    count = checked_slide_count(staged, [])
+                    if count + (max_new_slides or 1) > 250:
+                        raise HTTPException(422, "Choose a smaller new-slide limit so the deck stays within 250 slides.")
+                    require_slide_balance(slide_credit_quote(request, owner, model, max_new_slides or 1))
                 input_name = staged.name
                 shutil.move(staged, path / input_name)
         names = []
@@ -597,6 +672,7 @@ def start_task(
             attachment_names=names,
             audience=audience, count=count, focus=focus.strip(),
             generate_images=generate_images,
+            max_new_slides=max_new_slides,
         )
         _worker.submit(finish_task, request, owner, path, record.copy(), options)
     except BaseException:

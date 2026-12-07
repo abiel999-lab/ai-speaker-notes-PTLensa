@@ -324,6 +324,7 @@ class JobRecord(BaseModel):
 
 class JobPublic(BaseModel):
     can_verify_email: bool = False
+    waiting_for_credits: bool = False
     id: str
     status: JobStatus
     original_filename: str
@@ -361,6 +362,13 @@ class JobPublic(BaseModel):
 
     @classmethod
     def from_record(cls, job: JobRecord) -> "JobPublic":
+        waiting_for_credits = (
+            job.status == JobStatus.failed
+            and job.attempt_count == 0
+            and job.credit_required > 0
+            and not job.credit_reservation_key
+            and job.message == "Waiting for additional AI Slide Credits."
+        )
         download_url = None
         if job.status == JobStatus.completed and job.output_path:
             download_url = f"/api/v1/jobs/{job.id}/download"
@@ -385,9 +393,13 @@ class JobPublic(BaseModel):
                 error = "Try a smaller deck or adjust the generation settings."
             if job.credit_refunded:
                 error += " Reserved AI Credits were restored."
+        if waiting_for_credits:
+            messages[JobStatus.failed] = "Waiting for AI Credits"
+            error = f"This saved presentation needs {job.credit_required} AI Credits to start."
         return cls(
             id=job.id,
             status=job.status,
+            waiting_for_credits=waiting_for_credits,
             original_filename=job.original_filename,
             created_at=job.created_at,
             updated_at=job.updated_at,

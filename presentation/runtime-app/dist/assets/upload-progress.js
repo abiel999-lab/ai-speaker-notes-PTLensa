@@ -22,6 +22,7 @@
       });
       xhr.upload.addEventListener('load', () => { phase='analysis'; progress({phase}); });
       xhr.addEventListener('load', () => {
+        if (!xhr.status) {fail('Connection interrupted while waiting for the upload response.'); return;}
         const responseHeaders = new Headers();
         for (const row of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
           const colon = row.indexOf(':');
