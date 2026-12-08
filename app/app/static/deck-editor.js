@@ -4,10 +4,8 @@
   if (account) {
     const balance = account.querySelector('[data-deck-balance]');
     const detail = account.querySelector('[data-deck-credit-detail]');
-    const refresh = account.querySelector('[data-deck-refresh]');
     const numbers = new Intl.NumberFormat();
     async function loadCredits() {
-      refresh.disabled = true;
       try {
         const response = await processing.read('/api/v1/account/plan', {cache:'no-store'});
         if (!response.ok) throw Error();
@@ -18,9 +16,10 @@
       } catch {
         balance.textContent = 'AI Credits unavailable';
         detail.hidden = true;
-      } finally { refresh.disabled = false; }
+      }
     }
-    refresh.addEventListener('click', loadCredits);
+    window.addEventListener('focus',loadCredits);
+    window.addEventListener('online',loadCredits);
     void loadCredits();
   }
 
@@ -72,7 +71,6 @@
 
     const quotePanel = workspace.querySelector('[data-deck-credits]');
     const quoteMessage = workspace.querySelector('[data-deck-quote]');
-    const checkCredits = workspace.querySelector('[data-deck-check]');
     const topup = workspace.querySelector('[data-deck-topup]');
     const range = workspace.querySelector('[data-fix-slides] input');
     const model = form.elements.model;
@@ -102,22 +100,19 @@
 
     function renderQuote() {
       let result;
-      let message = quoteError || (selected ? 'Check your file and credits to continue.' : 'Choose a PowerPoint first.');
+      let message = quoteError || (selected ? 'Checking your AI Credits…' : 'Choose a PowerPoint first.');
       if (checking) message = 'Checking the slide count and your AI Credit balance…';
       if (!checking && quote && usesCredits()) {
         try {
           const slides = isFix ? selectedCount(quote.slides) : quote.slides;
           const required = isFix ? slides * quote.rates[model.value] : quote.required_credits;
           result = processing.creditStatus(required,quote.available_credits);
-          message = (isFix?'':'Up to ')+slides+' slides · '+required+' AI Credits · '+quote.available_credits+' available';
-          if (result.message) message += '. '+result.message;
+          message = result.message;
         } catch (error) {message=error.message;}
       }
-      quotePanel.hidden = !usesCredits();
+      quotePanel.hidden = !usesCredits() || !selected || !message;
       quoteMessage.textContent = message;
       quoteMessage.setAttribute('role',result?.blocked||quoteError?'alert':'status');
-      checkCredits.textContent = quote ? 'Refresh balance' : 'Check file and credits';
-      checkCredits.disabled = working || checking || !selected;
       topup.hidden = !result?.blocked;
       const blocked = usesCredits() && (!selected || checking || !result || result.blocked);
       buttons.forEach(control=>{control.disabled=working||blocked;});
@@ -176,7 +171,7 @@
       } catch (error) {
         if (current===revision) {
           quote=null;
-          quoteError=processing.errorMessage(error,'Connection interrupted while checking credits. Try the check again.');
+          quoteError=processing.errorMessage(error,'Connection interrupted while checking credits. The check will resume when you reconnect.');
         }
       } finally {
         if (current===revision) checking=false;
@@ -193,16 +188,18 @@
       renderQuote();
     }
 
-    checkCredits.addEventListener('click',()=>void refreshQuote());
-    window.addEventListener('online',()=>{if(selected&&!working&&usesCredits())void refreshQuote();});
+    const refreshOnReturn=()=>{if(selected&&!working&&usesCredits())void refreshQuote();};
+    window.addEventListener('online',refreshOnReturn);
+    window.addEventListener('focus',refreshOnReturn);
     if (isFix) {
       range.addEventListener('input',renderQuote);
       model.addEventListener('change',renderQuote);
     } else {
       const changeQuote = () => {invalidateQuote(); void refreshQuote();};
       model.addEventListener('change',changeQuote);
-      maxSlides.addEventListener('input',invalidateQuote);
-      maxSlides.addEventListener('change',changeQuote);
+      let quoteTimer;
+      maxSlides.addEventListener('input',()=>{invalidateQuote();clearTimeout(quoteTimer);quoteTimer=setTimeout(refreshQuote,350);});
+      maxSlides.addEventListener('change',()=>{clearTimeout(quoteTimer);changeQuote();});
     }
 
     function validFile(next) {
@@ -230,6 +227,7 @@
           : 'No AI Credits used. Your original stays in place.';
       button.textContent = fixModes[mode.value];
       if (selected && !validFile(selected)) setFile(null);
+      else if (selected && usesCredits() && !quote) void refreshQuote();
       else renderQuote();
     }
 
@@ -353,7 +351,7 @@
       source.textContent = selected?.name || 'Choose or drop a PowerPoint';
       browse.textContent = selected ? 'Replace' : 'Browse';
       invalidateQuote({resetFile:true});
-      if (selected && !isFix) void refreshQuote();
+      if (selected && usesCredits()) void refreshQuote();
       if (persist) saveDraft('powerpoint', selected);
     }
 

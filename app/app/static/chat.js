@@ -13,7 +13,33 @@ function generalCard(){return `<div class="job-card general-card" data-general-c
 function overLimit(){return Math.max(0,chatInput.value.length-maxMessageChars);}
 function applyProcessingCopy(){if(processingTitle)processingTitle.textContent=ct('processingTitle');if(processingText)processingText.textContent=ct('processingText');}
 function setProcessingState(value){activeProcessing=Boolean(value);applyProcessingCopy();processingBanner?.classList.toggle('hidden',!activeProcessing);chatInput.disabled=activeProcessing;slideNumber.disabled=activeProcessing||!selectedJob;clearChat.disabled=activeProcessing;clearChat.classList.toggle('is-disabled',activeProcessing);updateComposerState();}
-function updateComposerState(){const n=chatInput.value.length,over=Math.max(0,n-maxMessageChars);chatCount.textContent=String(n);chatCount.parentElement?.classList.toggle('over-limit',over>0);if(over>0){chatValidation.textContent=t('chatMessageTooLong').replace('{max}',String(maxMessageChars)).replace('{over}',String(over));chatValidation.classList.remove('hidden');}else if(activeProcessing){chatValidation.textContent=ct('busy');chatValidation.classList.remove('hidden');}else{chatValidation.textContent='';chatValidation.classList.add('hidden');}sendChat.disabled=currentTurns>=maxTurns||over>0||chatInput.disabled||activeProcessing;return over===0&&!activeProcessing;}
+const chatCreditAlert=document.querySelector('#chat-credit-alert');
+let chatAllowance=null;
+let checkingChatAllowance=false;
+function applyChatAllowance(plan){
+  chatAllowance=window.NotePresoProcessing.chatCreditWarning(plan);
+  updateComposerState();
+}
+async function refreshChatAllowance(){
+  if(checkingChatAllowance)return;
+  checkingChatAllowance=true;
+  try{
+    const response=await window.NotePresoProcessing.read('/api/v1/account/plan',{cache:'no-store'});
+    if(!response.ok)throw Error('Your balance could not be confirmed.');
+    applyChatAllowance(await response.json());
+  }catch(error){
+    if(chatAllowance===null){
+      chatCreditAlert.textContent=window.NotePresoProcessing.errorMessage(error);
+      chatCreditAlert.hidden=false;
+    }
+  }finally{checkingChatAllowance=false;}
+}
+window.addEventListener('online',refreshChatAllowance);
+window.addEventListener('focus',refreshChatAllowance);
+document.addEventListener('notepreso:planchange',event=>{
+  if(event.detail?.plan)applyChatAllowance(event.detail);
+});
+function updateComposerState(){const n=chatInput.value.length,over=Math.max(0,n-maxMessageChars);chatCount.textContent=String(n);chatCount.parentElement?.classList.toggle('over-limit',over>0);if(over>0){chatValidation.textContent=t('chatMessageTooLong').replace('{max}',String(maxMessageChars)).replace('{over}',String(over));chatValidation.classList.remove('hidden');}else if(activeProcessing){chatValidation.textContent=ct('busy');chatValidation.classList.remove('hidden');}else{chatValidation.textContent='';chatValidation.classList.add('hidden');}if(chatAllowance!==null){chatCreditAlert.textContent=chatAllowance;chatCreditAlert.hidden=!chatAllowance;}sendChat.disabled=chatAllowance!==''||currentTurns>=maxTurns||over>0||chatInput.disabled||activeProcessing;return !sendChat.disabled;}
 function hasPendingMessage(data){return Boolean(data?.processing)||Boolean(data?.messages?.some(m=>m.role==='assistant'&&(m.status==='queued'||m.status==='processing')));}
 function rememberScope(){try{localStorage.setItem('asn_chat_scope',selectedJob||'__general__');}catch(_){/* Chat still works when browser storage is unavailable. */}}
 function recalledScope(){try{return localStorage.getItem('asn_chat_scope');}catch(_){return null;}}
@@ -28,8 +54,8 @@ function renderHistory(data,general=false){maxTurns=data.max_turns;currentTurns=
 async function loadHistory(){const scope=selectedJob,epoch=historyEpoch;if(!scope)return;const res=await window.NotePresoProcessing.read(`/api/v1/jobs/${scope}/chat`,{headers:apiHeaders({Accept:'application/json'})});if(epoch!==historyEpoch||scope!==selectedJob)return;if(res.status===401){location.href='/login';return;}if(!res.ok)return;const data=await res.json();if(epoch===historyEpoch&&scope===selectedJob)renderHistory(data,false);}
 async function loadGeneralHistory(){const epoch=historyEpoch;if(selectedJob)return;const res=await window.NotePresoProcessing.read('/api/v1/chat',{headers:apiHeaders({Accept:'application/json'})});if(epoch!==historyEpoch||selectedJob)return;if(res.status===401){location.href='/login';return;}if(!res.ok)return;const data=await res.json();if(epoch===historyEpoch&&!selectedJob)renderHistory(data,true);}
 chatInput.addEventListener('input',updateComposerState);
-chatForm.addEventListener('submit',async e=>{e.preventDefault();if(!updateComposerState())return;if(!csrfToken)await authState();const msg=chatInput.value.trim();if(!msg)return;if(msg.length>maxMessageChars){updateComposerState();return;}const scopeJob=selectedJob;const slide=scopeJob&&slideNumber.value?Number(slideNumber.value):null;chatInput.value='';bubble('user',msg,slide?`Slide ${slide}`:'');processingBubble();setProcessingState(true);startPolling();try{const url=scopeJob?`/api/v1/jobs/${scopeJob}/chat`:'/api/v1/chat';const body=scopeJob?{message:msg,slide_number:slide}:{message:msg};const res=await fetch(url,{method:'POST',headers:apiHeaders({'Content-Type':'application/json','X-Requested-With':'fetch'}),body:JSON.stringify(body)});const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{};}catch(_){data={detail:raw||'Chat failed.'};}if(!res.ok)throw new Error(window.NotePresoProcessing.detail(data,'Chat failed.'));if(selectedJob===scopeJob)await refreshCurrentHistory();if(window.loadAccountPlan)void window.loadAccountPlan();}catch(err){if(selectedJob===scopeJob){await refreshCurrentHistory().catch(()=>{});if(!activeProcessing)bubble('assistant failed',window.NotePresoProcessing.errorMessage(err,'Connection interrupted. Check the chat to see whether your message was received before sending it again.'));}}finally{if(selectedJob===scopeJob)updateComposerState();if(window.loadAccountPlan)void window.loadAccountPlan();}});
+chatForm.addEventListener('submit',async e=>{e.preventDefault();if(!updateComposerState())return;if(!csrfToken)await authState();const msg=chatInput.value.trim();if(!msg)return;if(msg.length>maxMessageChars){updateComposerState();return;}const scopeJob=selectedJob;const slide=scopeJob&&slideNumber.value?Number(slideNumber.value):null;chatInput.value='';bubble('user',msg,slide?`Slide ${slide}`:'');processingBubble();setProcessingState(true);startPolling();try{const url=scopeJob?`/api/v1/jobs/${scopeJob}/chat`:'/api/v1/chat';const body=scopeJob?{message:msg,slide_number:slide}:{message:msg};const res=await fetch(url,{method:'POST',headers:apiHeaders({'Content-Type':'application/json','X-Requested-With':'fetch'}),body:JSON.stringify(body)});const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{};}catch(_){data={detail:raw||'Chat failed.'};}if(!res.ok)throw new Error(window.NotePresoProcessing.detail(data,'Chat failed.'));if(selectedJob===scopeJob)await refreshCurrentHistory();if(window.loadAccountPlan)void window.loadAccountPlan();}catch(err){if(selectedJob===scopeJob){await refreshCurrentHistory().catch(()=>{});if(!activeProcessing)bubble('assistant failed',window.NotePresoProcessing.errorMessage(err,'Connection interrupted. Check the chat to see whether your message was received before sending it again.'));}}finally{if(selectedJob===scopeJob)updateComposerState();void refreshChatAllowance();if(window.loadAccountPlan)void window.loadAccountPlan();}});
 clearChat.addEventListener('click',async()=>{if(activeProcessing)return;if(!confirm(t(selectedJob?'clearChatConfirm':'clearGeneralChatConfirm')))return;const url=selectedJob?`/api/v1/jobs/${selectedJob}/chat`:'/api/v1/chat';const res=await fetch(url,{method:'DELETE',headers:apiHeaders({'X-Requested-With':'fetch'})});if(res.ok){currentTurns=0;if(selectedJob)await loadHistory();else await loadGeneralHistory();updateComposerState();}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&activeProcessing)refreshCurrentHistory().catch(()=>{});});
-document.addEventListener('DOMContentLoaded',async()=>{applyProcessingCopy();if(await ensureAuth())loadJobs();});
+document.addEventListener('DOMContentLoaded',async()=>{applyProcessingCopy();if(await ensureAuth()){void refreshChatAllowance();loadJobs();}});
 document.addEventListener('asn:languagechange',async()=>{applyProcessingCopy();const keep=selectedJob;if(keep){await loadJobs();const found=jobsCache.find(j=>j.id===keep);if(found)await selectJob(found.id,found);}else await loadJobs();updateComposerState();});

@@ -8,8 +8,9 @@
   const upload = window.NotePresoUpload.indicator(summary);
   const workspace = form.id === 'job-form';
   const submit = form.querySelector('[type=submit]');
-  const check = box.querySelector('[data-preflight-check]');
-  const topup = box.querySelector('[data-preflight-topup]');
+  const creditAlert = form.querySelector('[data-preflight-credit-alert]');
+  const creditMessage = creditAlert.querySelector('p');
+  const topup = creditAlert.querySelector('[data-preflight-topup]');
   const state = {file:null, data:null, promise:null, controller:null, revision:0,
     busy:false, signedIn:workspace||document.body.dataset.authenticated==='true', permanent:submit.disabled};
   states.set(form, state);
@@ -51,8 +52,8 @@
   function sync() {
    const quote = state.data && estimate(state.data);
    submit.disabled = state.permanent || state.busy || (state.signedIn && (!quote || quote.blocked));
-   check.disabled = state.busy || !state.file || Boolean(state.promise);
-   check.textContent = quote ? 'Refresh balance' : 'Check file and credits';
+   creditAlert.hidden = !quote?.blocked;
+   creditMessage.textContent = quote?.blocked ? quote.message : '';
    topup.hidden = !quote?.topup && !quote?.upgrade;
    topup.href = quote?.upgrade ? '/pricing?reason=free_weekly_limit' : processing.pricing;
    topup.textContent = quote?.upgrade ? 'View Pro options' : 'Add AI Credits';
@@ -62,12 +63,11 @@
    const data = state.data;
    if (!data) {sync(); return;}
    const language = form.querySelector('[name=language]')?.selectedOptions[0]?.textContent.trim() || 'English';
-   const {mode,count,credits,message,blocked} = estimate(data);
+   const {mode,count,credits} = estimate(data);
    summary.textContent = 'Notes in '+language+' · '+count+' slide'+(count===1?'':'s')+' · '+credits+' AI Credits'+(data.plan==='free'?' (Free preview).':'. Balance: '+data.credits_available+'.');
-   if (message) summary.textContent += ' '+message;
    if (mode === 'missing_only' && data.existing_notes_count) summary.textContent += ' '+data.existing_notes_count+' existing notes kept.';
-   summary.setAttribute('role',blocked?'alert':'status');
-   summary.classList.toggle('np-preflight-error',blocked);
+   summary.setAttribute('role','status');
+   summary.classList.remove('np-preflight-error');
    warning.hidden = !(mode === 'replace_all' && data.existing_notes_count > 0);
    sync();
   }
@@ -127,7 +127,7 @@
      if (error.name !== 'AbortError' && state.revision === revision) {
       summary.setAttribute('role','alert');
       summary.classList.add('np-preflight-error');
-      summary.textContent = error.phase ? 'Connection interrupted during the file check. Use Check file and credits to try again.' : processing.errorMessage(error);
+      summary.textContent = error.phase ? 'Connection interrupted. The credit check will resume when you reconnect.' : processing.errorMessage(error);
      }
      return false;
     } finally {
@@ -141,7 +141,7 @@
    const data = state.data;
    if (!data) return false;
    const response = await processing.read('/api/v1/account/plan',{cache:'no-store'});
-   if (!response.ok) throw Error('Your balance could not be confirmed. Try Refresh balance again.');
+   if (!response.ok) throw Error('Your balance could not be confirmed. Checking will resume when the connection returns.');
    const plan = await response.json();
    if (!['free','pro'].includes(plan?.plan) || state.data !== data) return false;
    const changed = data.plan !== plan.plan;
@@ -175,21 +175,14 @@
   };
   function choose(selected) {
    if (selected && selected === state.file) return;
-   if (!workspace && selected) {void inspect(selected); return;}
+   if (selected) {void inspect(selected); return;}
    reset(selected);
-   summary.textContent = selected ? 'Check the file and credits before processing.' : 'Choose a PowerPoint first.';
+   summary.textContent = 'Choose a PowerPoint first.';
    languageStatus.textContent = 'Check the output language before processing.';
    sync();
   }
   state.choose = choose;
   file.addEventListener('change',()=>choose(file.files?.[0]));
-  check.addEventListener('click',async () => {
-   if (!state.data) {await inspect(state.file); return;}
-   check.disabled = true;
-   try {await refreshBalance();}
-   catch (error) {summary.textContent=processing.errorMessage(error);}
-   finally {sync();}
-  });
   form.addEventListener('change',event=>{
    if (event.target === file || event.target === ack) return;
    if (event.target.name === 'notes_mode') ack.checked = false;
@@ -200,19 +193,22 @@
    const plan = event.detail;
    if (plan?.plan !== state.data.plan) {
     state.data = null;
-    summary.textContent = 'Your plan changed. Check your file and credits again.';
+    if (state.file && !state.busy) void inspect(state.file);
+    summary.textContent = 'Your plan changed. Reviewing credits…';
    } else if (plan?.credits) {
     state.data.credits_available = Number(plan.credits.total || 0);
     state.data.weekly_remaining = plan.remaining?.presentations;
    }
    render();
   });
-  window.addEventListener('online',()=>{
+  function resumeCheck(){
    if (state.file && !state.busy) {
     if (state.data) void refreshBalance().catch(()=>{});
-    else if (!workspace) void inspect(state.file);
+    else void inspect(state.file);
    }
-  });
+  }
+  window.addEventListener('online',resumeCheck);
+  window.addEventListener('focus',resumeCheck);
   if (file.files?.[0]) choose(file.files[0]);
   else sync();
  }

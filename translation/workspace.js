@@ -3,25 +3,19 @@ const $=s=>document.querySelector(s),form=$('#form'),file=$('#file'),source=$('#
 async function loadLanguages(){const {languages}=await api('/api/languages');for(const lang of languages){source.add(new Option(lang==='auto'?'Detect automatically':lang,lang));if(lang!=='auto')target.add(new Option(lang,lang));}target.value='Indonesian';summary();}
 let csrf='',job=null,polling=false,busy=false,signedIn=false;
 let quote=null,checking=false,revision=0,quoteMessage='';
-const checkCredits=$('#check-credits'),creditStatus=$('#credit-quote'),topup=$('#credit-topup');
+const creditStatus=$('#credit-quote'),topup=$('#credit-topup');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const transient=new Set([408,425,429,500,502,503,504]);
 const connectionMessage='Connection interrupted. Try again when it is back.';
 const errorText=error=>error.name==='TypeError'||error.name==='TimeoutError'?connectionMessage:error.message;
 function renderQuote(){
  const remainder=quote?quote.available_credits-quote.required_credits:null;
- let text=quoteMessage||'Choose a PowerPoint to check the AI Credits it needs.';
- if(quote&&!quoteMessage){
-  text=quote.slides+' slides · '+quote.required_credits+' AI Credits · '+quote.available_credits+' available.';
-  if(remainder<0)text+=' Add '+(-remainder)+' AI Credits to translate the full PowerPoint.';
-  else if(remainder<=10)text+=' Low balance: '+remainder+' AI Credits would remain.';
- }
+ const text=quoteMessage||(remainder<0?'This needs '+quote.required_credits+' AI Credits. You have '+quote.available_credits+'. Add '+(-remainder)+' more to translate the full PowerPoint.':'');
+ creditStatus.closest('.translation-credit-check').hidden=!text;
  creditStatus.textContent=text;
  creditStatus.setAttribute('role',remainder<0?'alert':'status');
  topup.hidden=remainder===null||remainder>=0;
  submit.disabled=!signedIn||busy||checking||!quote||remainder<0;
- checkCredits.disabled=!signedIn||busy||checking||!file.files[0];
- checkCredits.textContent=quote?'Refresh balance':'Check file and credits';
 }
 function setBusy(value){busy=value;renderQuote();}
 async function checkFile(){
@@ -51,9 +45,9 @@ function fileChanged(){
  }
  void checkFile();
 }
-checkCredits.addEventListener('click',()=>void checkFile());
 legacy.addEventListener('change',fileChanged);
 window.addEventListener('online',()=>void checkFile());
+window.addEventListener('focus',()=>void checkFile());
 const activeKey='np.translation.activeJob';
 const submissionKey='np.translation.awaitingAcceptance';
 function remembered(key){try{return sessionStorage.getItem(key);}catch{return null;}}
@@ -117,7 +111,6 @@ form.addEventListener('submit',async e=>{
  if(!/\.(ppt|pptx|ppsx|potx)$/i.test(f.name)){message('Choose a PPTX, PPSX, POTX, or legacy PPT file. Convert PDFs to PowerPoint in Presentation first.','UPLOAD ERROR');return;}
  await checkFile();
  if(submit.disabled||file.files[0]!==f||!quote)return;
- if(!confirm('Translate this PowerPoint using '+quote.required_credits+' AI Credits? Speaker notes are included.'))return;
  setBusy(true);retry.hidden=true;downloads.replaceChildren();message('Preparing upload…','UPLOADING');const id=crypto.randomUUID();remember(activeKey,id);remember(submissionKey,id);
  const upload=window.NotePresoUpload.indicator(statusEl);
  let phase='upload';

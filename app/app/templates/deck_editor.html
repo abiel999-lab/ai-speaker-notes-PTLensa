@@ -3,7 +3,6 @@
   <div class="deck-workspace-heading">
     {% if workspace_product == 'updater' %}
       <h1 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h1>
-      <button class="deck-primary" type="submit" form="deck-editor">Update PowerPoint</button>
     {% elif is_update %}
       <h2 id="deck-workspace-title" tabindex="-1">Update a PowerPoint</h2>
       <a class="deck-secondary deck-close" href="https://presentation.notepreso.com/app">Back to Presentation</a>
@@ -89,17 +88,13 @@
         </div>
         {% if draft %}<button class="deck-secondary" type="button" data-deck-remove-reference hidden>Clear references</button>{% endif %}
         {% endif %}
-        <div data-deck-credits aria-live="polite">
-          <p data-deck-quote class="deck-status"></p>
-          <button type="button" class="deck-secondary" data-deck-check>Check credits</button>
-          <a class="deck-secondary" href="https://notepreso.com/pricing#topups" data-deck-topup hidden>Add AI Credits</a>
-        </div>
         <div class="deck-form-actions">
           <p{% if not is_update %} data-fix-cost{% endif %}>{% if is_update %}AI Credits apply to new slides only. Your original slides stay in the download.{% else %}Uses AI Credits for each selected slide. Your original stays in place.{% endif %}</p>
-          {% if workspace_product != 'updater' %}
-          <button class="deck-primary" type="submit">{% if is_update %}Update PowerPoint{% else %}Improve slides{% endif %}</button>
-          {% endif %}
-        </div>
+          <div class="process-submit"><button class="deck-primary" type="submit">{% if is_update %}Update PowerPoint{% else %}Improve slides{% endif %}</button>
+        <div data-deck-credits aria-live="polite">
+          <p data-deck-quote class="deck-status"></p>
+          <a class="deck-secondary" href="https://notepreso.com/pricing#topups" data-deck-topup hidden>Add AI Credits</a>
+        </div></div></div>
         <p id="deck-editor-status" class="deck-status" role="status" hidden></p>
         {% if is_update %}<ul class="deck-upload-progress" data-update-upload hidden aria-label="File upload progress"></ul>{% endif %}
         <progress class="deck-fix-progress" max="100" aria-label="PowerPoint job progress" hidden></progress>

@@ -32,11 +32,20 @@
     if (remaining < 0) {
       return {blocked:true, message:`This needs ${required} AI Credits. You have ${available}. Add ${-remaining} more to continue.`};
     }
-    return {blocked:false, message:required > 0 && remaining <= 10
-      ? `Low balance: ${remaining} AI Credits would remain after this job.` : ''};
+    return {blocked:false, message:''};
   }
 
-  window.NotePresoProcessing = {read, detail, errorMessage, creditStatus, pricing, transient};
+  function chatCreditWarning(plan) {
+    if (plan.plan === 'pro' && plan.credits?.total === 0) {
+      return 'Your AI Credits have run out. Add AI Credits to continue.';
+    }
+    if (plan.remaining?.chat_messages === 0) {
+      return 'Your monthly AI chat allowance has been used. Wait for the next period or view your plan.';
+    }
+    return '';
+  }
+
+  window.NotePresoProcessing = {read, detail, errorMessage, creditStatus, chatCreditWarning, pricing, transient};
 })();
 
 (() => {

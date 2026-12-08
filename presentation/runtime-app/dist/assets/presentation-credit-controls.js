@@ -40,8 +40,5 @@ export function creditMessage(quote) {
   if (quote.blocked==='FREE_SLIDE_LIMIT') return `This presentation needs up to ${quote.maxSlides} slides. Your Free preview allows ${quote.previewLimit}.`;
   if (quote.blocked==='FREE_WEEKLY_LIMIT') return 'Your weekly Free previews have been used.';
   if (quote.blocked==='TERRA_REQUIRES_PRO') return 'Terra requires Pro. Choose Luna for a free preview.';
-  if (quote.plan==='free') return `Up to ${quote.maxSlides} slides · one Free preview.`;
-  const left=quote.balance-quote.maxCredits;
-  return `Up to ${quote.maxSlides} slides · up to ${quote.maxCredits} AI Credits · ${quote.balance} available.`+
-    (quote.maxCredits>0&&left<=10?` Low balance: ${left} AI Credits would remain if all slides are generated.`:'');
+  return '';
 }

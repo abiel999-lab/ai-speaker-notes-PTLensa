@@ -146,12 +146,20 @@ def finish_logout(request: Request, code: str):
         raise HTTPException(404)
     fields = request.app.state.suite_sessions.consume("logout", code)
     if fields is None:
-        return RedirectResponse("/auth/login?return_to=/app", status_code=303)
+        return RedirectResponse("/auth/login?return_to=/app&reauth=true", status_code=303)
     oidc = request.app.state.oidc_client
+    nonce = secrets.token_urlsafe(24)
     response = request.app.state.suite_templates.TemplateResponse(
         request=request, name="suite_auth.html",
         context={"title": "Signing out of NotePreso", "logout_action": oidc.discovery()["end_session_endpoint"],
-                 "fields": fields},
+                 "fields": fields, "logout_nonce": nonce},
     )
+    request.state.logout_csp = (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; "
+        "form-action 'self' https://login.notepreso.com; base-uri 'none'; frame-ancestors 'none'"
+    )
+    response.headers["Content-Security-Policy"] = request.state.logout_csp
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(RELOGIN_COOKIE, "1", max_age=300, **cookie_options(request))
     return response

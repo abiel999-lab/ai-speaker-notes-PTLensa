@@ -41,36 +41,31 @@
   let historyOffset = 0;
   const processing = window.NotePresoProcessing;
   const allowanceLabel = document.querySelector('#qa-allowance');
-  const refreshAllowance = document.querySelector('#qa-refresh-allowance');
   let allowancePending = false;
 
   async function checkAllowance() {
     if (allowancePending) return false;
     allowancePending = true;
     generate.disabled = true;
-    refreshAllowance.hidden = true;
-    allowanceLabel.textContent = 'Checking your AI chat allowance…';
+    allowanceLabel.hidden = true;
     try {
       const response = await processing.read('/api/v1/account/plan',{cache:'no-store'});
       const plan = response.ok && await response.json();
-      const remaining = plan?.remaining?.chat_messages;
-      if (remaining !== null && !Number.isInteger(remaining)) throw Error('Your AI chat allowance could not be confirmed.');
-      if (remaining === 0) {
-        allowanceLabel.textContent = 'Your AI chat allowance has been used. Wait for the next period or view your plan.';
-        refreshAllowance.hidden = false;
-        return false;
-      }
-      allowanceLabel.textContent = (remaining === null ? '' : remaining+' AI chat messages available. ')+'Uses one message on success.';
-      generate.disabled = pending;
-      return true;
+      if (!['free','pro'].includes(plan?.plan)) throw Error('Your AI chat allowance could not be confirmed.');
+      const warning = processing.chatCreditWarning(plan);
+      allowanceLabel.textContent = warning;
+      allowanceLabel.hidden = !warning;
+      generate.disabled = pending || Boolean(warning);
+      return !warning;
     } catch (error) {
       allowanceLabel.textContent = processing.errorMessage(error);
-      refreshAllowance.hidden = false;
+      allowanceLabel.hidden = false;
       return false;
     } finally {allowancePending=false;}
   }
-  refreshAllowance.addEventListener('click',()=>void checkAllowance());
-  window.addEventListener('online',()=>{if(!panel.hidden&&!pending)void checkAllowance();});
+  const refreshOnReturn=()=>{if(!panel.hidden&&!pending)void checkAllowance();};
+  window.addEventListener('online',refreshOnReturn);
+  window.addEventListener('focus',refreshOnReturn);
 
   function modelOption(id) {
     return [...model.options].find(option => option.value === id);

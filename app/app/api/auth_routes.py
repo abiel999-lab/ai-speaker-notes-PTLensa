@@ -196,8 +196,8 @@ def _start_keycloak_flow(request: Request, *, return_to: str, prompt: str | None
 
 
 @browser_router.get("/auth/login")
-def keycloak_login(request: Request, return_to: str = "/app"):
-    return _start_keycloak_flow(request, return_to=return_to)
+def keycloak_login(request: Request, return_to: str = "/app", reauth: bool = False):
+    return _start_keycloak_flow(request, return_to=return_to, prompt="login" if reauth else None)
 
 
 @browser_router.get("/auth/register")

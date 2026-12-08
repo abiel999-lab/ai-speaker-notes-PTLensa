@@ -241,8 +241,9 @@ async def request_and_security_middleware(request: Request, call_next):
     request_id = str(uuid.uuid4())
     started = time.perf_counter()
     if request.url.path == "/" and request.cookies.get(RELOGIN_COOKIE) and not host_product(request):
-        response = RedirectResponse("/auth/login?return_to=/app", status_code=303)
+        response = RedirectResponse("/auth/login?return_to=/app&reauth=true", status_code=303)
         response.delete_cookie(RELOGIN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        response.headers["Cache-Control"] = "no-store"
         return response
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -293,8 +294,8 @@ async def request_and_security_middleware(request: Request, call_next):
     if eligible(request.url.hostname, request.url.path, response.headers.get("content-type", "")):
         response.headers["Content-Security-Policy"] = extend_csp(response.headers["Content-Security-Policy"])
 
-    if request.url.path.startswith("/auth/suite/logout/"):
-        response.headers["Content-Security-Policy"] += "; form-action https://login.notepreso.com"
+    if request.url.path.startswith("/auth/suite/logout/") and getattr(request.state, "logout_csp", None):
+        response.headers["Content-Security-Policy"] = request.state.logout_csp
     response.headers["Cache-Control"] = "no-store"
 
     logger.info(

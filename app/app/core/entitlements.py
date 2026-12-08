@@ -771,6 +771,12 @@ class EntitlementService:
         if self.db is None:
             return snapshot
 
+        if snapshot["plan"] == "pro" and self.credit_snapshot(owner)["total"] == 0:
+            raise PlanLimitError(
+                "Your AI Credits have run out. Add AI Credits to continue.",
+                code="slide_credits_exhausted",
+            )
+
         allowed, _ = self.db.reserve_monthly_usage(
             owner,
             counter="chat_messages",

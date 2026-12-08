@@ -159,10 +159,11 @@
         {% if not openai_configured %}<div class="info" data-i18n="openaiNotConfigured">OpenAI is not configured Test mode is still available Set OPENAI_API_KEY to enable AI</div>{% elif openai_use_vision and not renderer_available %}<div class="warning" data-i18n="visionNotReady">Vision is not ready because no renderer was found Text-only mode is still available</div>{% endif %}
 
         </div></details>
-        <div class="preflight-review"><p class="preflight-summary" role="status">Choose a PowerPoint first.</p><p class="preflight-language" role="status">Check the output language before processing.</p><p class="preflight-help">The file check uses a temporary copy and is free.</p><label class="preflight-replace" hidden><input type="checkbox"> I understand that existing notes will be replaced in the output copy.</label><div class="preflight-actions"><button class="secondary" type="button" data-preflight-check>Check file and credits</button> <a href="/pricing#topups" data-preflight-topup hidden>Add AI Credits</a></div></div><p class="generation-summary" data-generation-summary role="status" aria-live="polite" aria-atomic="true">Notes in English. Fill empty notes only: existing notes stay in their original language. Your original file stays unchanged.</p>
+        <div class="preflight-review"><p class="preflight-summary" role="status">Choose a PowerPoint first.</p><p class="preflight-language" role="status">Check the output language before processing.</p><p class="preflight-help">The file check uses a temporary copy and is free.</p><label class="preflight-replace" hidden><input type="checkbox"> I understand that existing notes will be replaced in the output copy.</label></div>
+        <p class="generation-summary" data-generation-summary role="status" aria-live="polite" aria-atomic="true">Notes in English. Fill empty notes only: existing notes stay in their original language. Your original file stays unchanged.</p>
         <div class="form-actions">
           <p class="terms-hint"><span data-i18n="reviewNeeded">Review AI-generated results before using them.</span> <span data-i18n="termsPrefix">By processing this file, you agree to the</span> <a href="/legal">Terms & Privacy</a> ({{ terms_version }}).</p>
-          <button id="submit" class="primary" type="submit"><span data-i18n="startProcess">Process PowerPoint</span> &rarr;</button>
+          <div class="process-submit"><button id="submit" class="primary" type="submit"><span data-i18n="startProcess">Process PowerPoint</span> &rarr;</button><div class="preflight-credit-alert" data-preflight-credit-alert hidden><p role="alert"></p><a href="/pricing#topups" data-preflight-topup hidden>Add AI Credits</a></div></div>
         </div>
         <p id="notes-draft-status" class="help" role="status"></p>
         </div>
@@ -175,11 +176,9 @@
             <label class="qa-focus"><span>Focus <small>Optional</small></span><input id="qa-focus" type="text" maxlength="240" placeholder="e.g. assumptions behind the forecast"></label>
           </div>
           <div class="qa-actions">
-            <button type="button" id="qa-generate" class="primary">Generate Q&amp;A</button>
+            <div class="process-submit"><button type="button" id="qa-generate" class="primary" disabled>Generate Q&amp;A</button><p class="help" id="qa-allowance" role="alert" hidden></p></div>
             <a class="btn secondary" href="#qa-history">Recent Q&amp;A jobs</a>
           </div>
-          <p class="help" id="qa-allowance" role="status">Uses one AI chat message on success.</p>
-          <button type="button" class="secondary" id="qa-refresh-allowance" hidden>Check AI allowance</button>
           <p id="qa-status" class="deck-status" role="status" hidden></p>
           <progress id="qa-progress" class="qa-progress" max="100" aria-label="Q&A job progress" aria-describedby="qa-status" hidden></progress>
           <section id="qa-review" aria-labelledby="qa-review-title" hidden>
@@ -219,13 +218,13 @@
 
 <footer class="footer"><div class="footer-inner"><span>NotePreso &middot; <span data-i18n="humanReviewRequired">Human review required</span></span><span><a href="/how-to" data-i18n="howTo">Guide</a> &middot; <a href="/legal">Terms & Privacy</a> &middot; <a href="/support#refund">Refund</a></span></div></footer>
 <script src="/static/upload-progress.js?v=connection-recovery-1" defer></script>
-<script src="/static/deck-jobs.js?v=credit-gate-1" defer></script><script src="/static/preflight.js?v=credit-gate-1" defer></script>
+<script src="/static/deck-jobs.js?v=auto-credit-2" defer></script><script src="/static/preflight.js?v=auto-credit-2" defer></script>
 <script src="/static/notes-preview.js?v=1" defer></script>
 <script src="/static/customer-dialog.js?v=1" defer></script><script src="/static/preview-reset.js?v=1" defer></script><script src="/static/common.js?v=copy-review-1" defer></script><script src="/static/preview-limit.js?v=local-reset-1" defer></script>
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>
-<script src="/static/app.js?v=credit-gate-1" defer></script>
+<script src="/static/app.js?v=auto-credit-2" defer></script>
 <script src="/static/deck-handoff.js?v=1" defer></script>
-<script src="/static/qa-prep.js?v=credit-gate-1" defer></script>
+<script src="/static/qa-prep.js?v=auto-credit-2" defer></script>
 <script src="/static/notes-draft.js?v=settings-only-1" defer></script>
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>

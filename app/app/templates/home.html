@@ -111,12 +111,13 @@
             <input type="hidden" name="model" value="gpt-6-luna">
             <input type="hidden" name="use_vision" value="false">
 
-            <div class="preflight-review"><p class="preflight-summary" role="status">Choose a file to check its slide count and estimated AI Credits.</p><p class="preflight-language" role="status">Check the output language before processing.</p><p class="preflight-help">When signed in, a temporary copy is uploaded for this check. No notes are generated and no AI Credits are used.</p><label class="preflight-replace" hidden><input type="checkbox"> I understand that existing notes will be replaced in the output copy.</label><div class="preflight-actions"><button class="secondary" type="button" data-preflight-check>Check file and credits</button> <a href="/pricing#topups" data-preflight-topup hidden>Add AI Credits</a></div></div><p class="generation-summary" data-generation-summary role="status" aria-live="polite" aria-atomic="true">Notes in English. Fill empty notes only: existing notes stay in their original language. Your original file stays unchanged.</p>
+        <div class="preflight-review"><p class="preflight-summary" role="status">Choose a file to check its slide count and estimated AI Credits.</p><p class="preflight-language" role="status">Check the output language before processing.</p><p class="preflight-help">When signed in, a temporary copy is uploaded for this check. No notes are generated and no AI Credits are used.</p><label class="preflight-replace" hidden><input type="checkbox"> I understand that existing notes will be replaced in the output copy.</label></div>
+            <p class="generation-summary" data-generation-summary role="status" aria-live="polite" aria-atomic="true">Notes in English. Fill empty notes only: existing notes stay in their original language. Your original file stays unchanged.</p>
             <div class="try-actions">
-              <button id="home-generate" class="generate-button" type="submit" {% if not openai_configured %}disabled{% endif %}>
+              <div class="process-submit"><button id="home-generate" class="generate-button" type="submit" {% if not openai_configured %}disabled{% endif %}>
                 <span>Generate speaker notes</span><span aria-hidden="true">→</span>
-              </button>
-              <p data-home-plan-copy="Review your AI Credit estimate above before processing.">{{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides.</p>
+              </button><div class="preflight-credit-alert" data-preflight-credit-alert hidden><p role="alert"></p><a href="/pricing#topups" data-preflight-topup hidden>Add AI Credits</a></div></div>
+              <p data-home-plan-copy="AI Credits are checked automatically.">{{ free_weekly_presentations }} free previews a week, each covering up to {{ free_preview_slides }} slides.</p>
             </div>
           </form>
 
@@ -196,7 +197,7 @@
     </div>
   </div>
 
-  <script src="/static/upload-progress.js?v=connection-recovery-1" defer></script><script src="/static/deck-jobs.js?v=credit-gate-1" defer></script><script src="/static/preflight.js?v=credit-gate-1" defer></script>
+  <script src="/static/upload-progress.js?v=connection-recovery-1" defer></script><script src="/static/deck-jobs.js?v=auto-credit-2" defer></script><script src="/static/preflight.js?v=auto-credit-2" defer></script>
 <script src="/static/notes-preview.js?v=1" defer></script>
   <script src="/static/preview-limit.js?v=credit-gate-1" defer></script>
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>

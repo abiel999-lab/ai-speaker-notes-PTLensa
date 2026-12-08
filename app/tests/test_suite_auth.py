@@ -4,6 +4,9 @@ from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi.templating import Jinja2Templates
+from pathlib import Path
+import re
 
 from app.api import auth_routes, suite_routes
 from app.core.auth import COOKIE_NAME, SessionManager
@@ -22,7 +25,11 @@ def test_browser_bound_handoff_and_logout_revocation(tmp_path):
     app.state.session_manager = SessionManager("test-only-note-preso-session-signing")
     app.state.suite_sessions = SuiteState(tmp_path)
     app.state.db = None
+    endpoint = "https://login.notepreso.com/realms/notes/protocol/openid-connect/logout"
+    app.state.oidc_client = SimpleNamespace(discovery=lambda: {"end_session_endpoint": endpoint})
+    app.state.suite_templates = Jinja2Templates(directory=Path(suite_routes.__file__).parents[1] / "templates")
     token, session = app.state.session_manager.issue("alice", terms_version="current", subject="alice-id")
+    app.state.suite_sessions.put("oidc_hint", session.csrf, "test-id-token", 60)
 
     with TestClient(app, follow_redirects=False) as browser:
         notes = suite_routes.NOTES
@@ -48,6 +55,16 @@ def test_browser_bound_handoff_and_logout_revocation(tmp_path):
         assert browser.post(notes + "/api/v1/auth/logout").status_code == 403
         logout = browser.post(notes + "/api/v1/auth/logout", headers={"X-CSRF-Token": session.csrf})
         assert logout.json()["redirect_url"].startswith(notes + "/auth/suite/logout/")
+        handoff_url = logout.json()["redirect_url"]
+        handoff = browser.get(handoff_url)
+        assert handoff.status_code == 200
+        assert f'action="{endpoint}"' in handoff.text
+        assert 'name="id_token_hint" value="test-id-token"' in handoff.text
+        nonce = re.search(r'<script nonce="([^"]+)">', handoff.text).group(1)
+        assert f"'nonce-{nonce}'" in handoff.headers["content-security-policy"]
+        assert "form-action 'self' https://login.notepreso.com" in handoff.headers["content-security-policy"]
+        assert "<button" not in handoff.text
+        assert browser.get(handoff_url).headers["location"] == "/auth/login?return_to=/app&reauth=true"
         with TestClient(app) as stale:
             for target in (notes, *suite_routes.TARGETS.values()):
                 assert not stale.get(target + "/api/v1/auth/me", headers={"Cookie": COOKIE_NAME + "=" + token}).json()["authenticated"]
