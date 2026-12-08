@@ -505,6 +505,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                     append_only=modern, progress=progress,
                     image_model=service.settings.openai_deck_image_model if modern and options["generate_images"] else None,
                     max_new_slides=options.get("max_new_slides"),
+                    exact_new_slides=options.get("exact_new_slides"),
                     charge=lambda count: guards.enter_context(deck_credits(request, owner, record, count)),
                 )
                 save_output(edited, path / "result.pptx")
@@ -568,6 +569,7 @@ def start_task(
     draft: str = Form("", max_length=36),
     generate_images: bool = Form(False),
     max_new_slides: int | None = Form(None, ge=1, le=249),
+    exact_new_slides: int | None = Form(None, ge=1, le=40),
 ):
     identity = tool_identity(request, kind, mutate=True)
     owner = identity.owner_key
@@ -606,7 +608,7 @@ def start_task(
             raise HTTPException(422, "Choose a formatting change or enter an instruction.")
     if kind == "update" and not instruction:
         raise HTTPException(422, "Describe the update you want.")
-    if max_new_slides is not None and (kind != "update" or model is None):
+    if (max_new_slides is not None or exact_new_slides is not None) and (kind != "update" or model is None):
         raise HTTPException(422, "A new-slide limit applies to AI Deck Update.")
     source_job = _owned_job(request, str(job_id)) if job_id is not None else None
     if not _slots.acquire(blocking=False):
@@ -628,9 +630,10 @@ def start_task(
                     require_slide_balance(slide_credit_quote(request, owner, model or OpenAIModel.gpt_6_luna, count))
                 elif request.app.state.settings.auth_enabled and kind == "update" and model:
                     count = checked_slide_count(staged, [])
-                    if count + (max_new_slides or 1) > 250:
+                    planned_count = exact_new_slides or max_new_slides or 1
+                    if count + planned_count > 250:
                         raise HTTPException(422, "Choose a smaller new-slide limit so the deck stays within 250 slides.")
-                    require_slide_balance(slide_credit_quote(request, owner, model, max_new_slides or 1))
+                    require_slide_balance(slide_credit_quote(request, owner, model, planned_count))
                 input_name = staged.name
                 shutil.move(staged, path / input_name)
         names = []
@@ -672,7 +675,7 @@ def start_task(
             attachment_names=names,
             audience=audience, count=count, focus=focus.strip(),
             generate_images=generate_images,
-            max_new_slides=max_new_slides,
+            max_new_slides=max_new_slides, exact_new_slides=exact_new_slides,
         )
         _worker.submit(finish_task, request, owner, path, record.copy(), options)
     except BaseException:

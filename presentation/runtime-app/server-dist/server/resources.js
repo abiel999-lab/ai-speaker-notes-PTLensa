@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {creativeReasoningPolicy,reasoningEfforts} from '../core/reasoning-policy.js';
 import {documentDraftContext,documentPlanFormatFor,documentPlanInstructions,exactCountPlanInstructions,referencePlanInstructions,isReferenceDocument,saveDocumentPlan,fullCopySettingsSchema,isFullCopy,saveFullCopyPlan} from './document-plan.js';
 import{LANGUAGES}from'../core/source-language.js';import{z}from'zod';import{parseSource}from'../core/source.js';import{trackedFetch}from'./provider-usage.js';import{reserveUsage}from'./usage.js';
@@ -17,8 +18,8 @@ export function registerWorkspaceRoutes(app,repo,cfg,auth){
  // Workspace preparation is user authenticated. Full Copy runs locally and
  // AI preparation still uses the account's existing usage checks.
  app.post('/api/workspace/draft',{preHandler:auth,config:{rateLimit:false}},async(req,reply)=>{
- const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(reasoningEfforts).default('xhigh'),sections:z.number().int().min(3).max(30),exactSlideCount:z.number().int().min(1).max(40).optional(),typography:fullCopySettingsSchema.optional()}).strict().parse(req.body);
- if(body.workspace.policy!=='draft')return reply.code(400).send({error:'CONTENT_POLICY_INVALID'});if(!body.workspace.brief.trim()&&body.workspace.kind!=='document')return reply.code(400).send({error:'BRIEF_REQUIRED'});
+ const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(reasoningEfforts).default('xhigh'),sections:z.number().int().min(3).max(30),exactSlideCount:z.number().int().min(1).max(40).optional(),acceptedSource:z.string().max(60000).optional(),typography:fullCopySettingsSchema.optional()}).strict().parse(req.body);
+ if(body.workspace.policy!=='draft')return reply.code(400).send({error:'CONTENT_POLICY_INVALID'});if(!body.workspace.brief.trim()&&!body.acceptedSource?.trim()&&body.workspace.kind!=='document')return reply.code(400).send({error:'BRIEF_REQUIRED'});
  if(isFullCopy(body.workspace)){
   if(body.exactSlideCount)return reply.code(422).send({error:'DOCUMENT_EXACT_COUNT_REQUIRES_SUMMARY'});
   return fullCopy(req,reply,body);
@@ -37,9 +38,12 @@ export function registerWorkspaceRoutes(app,repo,cfg,auth){
  if(!cfg.key)return reply.code(503).send({error:'AI_NOT_CONFIGURED'});
  // Existing global account gate enforces Pro. The model is a server allowlist, never a URL supplied by the user.
  await reserveUsage(repo,cfg,req.user.id,'ai');
- if(body.workspace.kind==='document'){
+ if(body.workspace.kind==='document'||body.exactSlideCount){
   try{
-   const context=await documentDraftContext(cfg.root,req.user.id,body);
+   const scratch=body.workspace.kind!=='document';
+   const primary={id:randomUUID(),name:'Presentation brief',role:'content',text:body.workspace.brief||body.acceptedSource};
+   const input=scratch?{...body,workspace:{...body.workspace,resources:[primary,...body.workspace.resources.slice(0,5).map(resource=>({...resource,role:'reference'}))]}}:body;
+   const context=await documentDraftContext(cfg.root,req.user.id,input);
    const response=await trackedFetch(repo,req.user.id,'document-plan',undefined,body.model)('https://api.openai.com/v1/responses',{method:'POST',signal:AbortSignal.timeout(policy.timeoutMs),headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.key},body:JSON.stringify({model:body.model,store:false,reasoning:{effort:body.reasoningEffort},max_output_tokens:policy.maxOutputTokens,instructions:body.exactSlideCount?exactCountPlanInstructions:referenceOnly?referencePlanInstructions:documentPlanInstructions,input:JSON.stringify(context),text:{format:documentPlanFormatFor(context)}})});
    if(!response.ok)return recoverDocument('CONTENT_DRAFT_UNAVAILABLE');
    const result=await response.json();if(result.status!=='completed')return recoverDocument('CONTENT_DRAFT_INCOMPLETE');

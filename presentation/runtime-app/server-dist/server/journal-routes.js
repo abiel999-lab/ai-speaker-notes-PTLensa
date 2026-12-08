@@ -1,3 +1,4 @@
+import {journalArtDesigner} from './journal-art.js';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -11,7 +12,7 @@ import { renderExportedSlides } from './pptx-slide-viewer.js';
 import { JOURNAL_BUILDING, journalIsBuilding } from './journal-state.js';
 
 // Existing app hooks enforce origin, session CSRF and the Presentation Pro gate.
-export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,generate=createJournalDeck,render=renderExportedSlides}) {
+export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,artKey,generate=createJournalDeck,render=renderExportedSlides}) {
     let busy=false;
     function framed(result, previews) {
         const sizes=previews.map(image=>image.length);
@@ -24,15 +25,19 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,g
         const signal=AbortSignal.timeout(420000);
         try {
             let result, recovery;
-            const options={...payload,signal,standardHeadings:true};
+            const options={...payload,signal,standardHeadings:true,
+                ...(artKey&&!payload.sourcePagesOnly?{artDirection:journalArtDesigner({
+                    key:artKey,repo,ownerId:job.ownerId,jobId:job.id,generateCoverArtwork:payload.generateCoverArtwork,model:payload.artModel,signal,
+                })}:{})};
             try { result=await generate(bytes,payload.name,options); }
             catch(error) {
-                if(payload.sourcePagesOnly || signal.aborted ||
+                if(payload.exactSlideCount || payload.sourcePagesOnly || signal.aborted ||
                     !['DOCUMENT_SLIDE_LIMIT','DOCUMENT_CONTENT_TOO_DENSE','SOURCE_FIDELITY_FAILED','EXPORTED_TEXT_MISMATCH','DOCUMENT_VISUAL_EXPORT_MISMATCH'].includes(error.message))throw error;
                 recovery='source-pages';
                 log.warn({id:job.id,code:error.message},'Journal editable layout fell back to original pages');
                 result=await generate(bytes,payload.name,{...options,sourcePagesOnly:true,editableSource:false});
             }
+            if(payload.exactSlideCount&&result.manifest.slides!==payload.exactSlideCount)throw Error("JOURNAL_SLIDE_COUNT");
             let previews=[];
             try { previews=await render(result.bytes,result.manifest.slides,signal); }
             catch(error) { log.warn({id:job.id,code:error.message},'Journal preview unavailable'); }
@@ -41,7 +46,7 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,g
             const output=path.join(dir,'journal-result.bin');
             await pipeline(Readable.from(framed(result,previews)),createWriteStream(output,{flags:'wx',mode:0o600}));
             await repo.compareAndSaveJob(job,{...job,status:'ready',stage:'Ready',
-                journal:{...job.journal,slides:result.manifest.slides,recovery}});
+                journal:{...job.journal,slides:result.manifest.slides,recovery,deckArt:result.manifest.deckArt}});
         } catch(error) {
             const code=/^JOURNAL_[A-Z_]+$/.test(error.message)?error.message:'JOURNAL_GENERATION_FAILED';
             await repo.compareAndSaveJob(job,{...job,status:'failed',stage:'Failed',error:code});
@@ -69,7 +74,7 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,g
             const {name,fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,motion,presenterContext,journalRole,sourcePagesOnly}=payload;
             const job={id:randomUUID(),projectId:project.id,ownerId:project.ownerId,status:JOURNAL_BUILDING,
                 kind:'journal',stage:'Creating PowerPoint',createdAt:new Date().toISOString(),
-                settings:{theme:'ivory',fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,motion},
+                settings:{theme:'ivory',fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,motion,model:payload.artModel,generateCoverArtwork:payload.generateCoverArtwork,journalSlideCount:payload.exactSlideCount},
                 journal:{name,presenterContext,journalRole,sourcePagesOnly}};
             busy=true;
             try {
@@ -117,11 +122,16 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,g
         reply.raw.once('close',abort);
         try {
             const {name,fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,presenterContext,motion,reviewOutput,sourcePagesOnly,editableSource,renderPreview,journalRole} = req.body;
+            const artDirection=action==='export'&&artKey&&!sourcePagesOnly?journalArtDesigner({
+                key:artKey,repo,ownerId:req.user.id,generateCoverArtwork:req.body.generateCoverArtwork,model:req.body.artModel,signal:controller.signal,
+            }):undefined;
             const result=await generate(bytes,name,{
+                artDirection,
                 signal:controller.signal,inspectOnly:action==='inspect',standardHeadings:true,
-                fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,presenterContext,motion,reviewOutput:reviewOutput&&!renderPreview,sourcePagesOnly,editableSource,journalRole,
+                fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,presenterContext,motion,reviewOutput:reviewOutput&&!renderPreview,sourcePagesOnly,editableSource,journalRole,exactSlideCount:req.body.exactSlideCount,
             });
             if(action==='inspect')return reply.header('Cache-Control','private, no-store').send(result.manifest);
+            if(req.body.exactSlideCount&&result.manifest.slides!==req.body.exactSlideCount)throw Error("JOURNAL_SLIDE_COUNT");
             if(renderPreview){
                 let previews=[];
                 try { previews=await render(result.bytes,result.manifest.slides,controller.signal); }
@@ -149,7 +159,7 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,g
                 .header('X-Journal-Visuals',String(result.manifest.visuals.length))
                 .send(result.bytes);
         }catch(error){
-            const code=/^JOURNAL_(INVALID|PAGE_SIZE|PAGE_LIMIT|TEXT_LIMIT|OCR_REQUIRED|STRUCTURE_REVIEW_REQUIRED|TOOLS_UNAVAILABLE|PDF_UNREADABLE|PDF_PASSWORD_REQUIRED|LAYOUT_LIMIT|ANALYSIS_TIMEOUT|COVERAGE_FAILED|NOTES_FAILED)$/.test(error.message)?error.message:'JOURNAL_GENERATION_FAILED';
+            const code=/^JOURNAL_(INVALID|PAGE_SIZE|PAGE_LIMIT|TEXT_LIMIT|OCR_REQUIRED|STRUCTURE_REVIEW_REQUIRED|SLIDE_COUNT|TOOLS_UNAVAILABLE|PDF_UNREADABLE|PDF_PASSWORD_REQUIRED|LAYOUT_LIMIT|ANALYSIS_TIMEOUT|COVERAGE_FAILED|NOTES_FAILED)$/.test(error.message)?error.message:'JOURNAL_GENERATION_FAILED';
             if (failureRoot && !req.raw.aborted && !reply.raw.destroyed)
                 await recordPresentationFailure(failureRoot, {id:randomUUID(),owner:req.user?.id,code,stage:`Journal ${action}`,status:'failed'},error);
             req.log.warn({code,action,requestId:req.id},'PDF processing failed');

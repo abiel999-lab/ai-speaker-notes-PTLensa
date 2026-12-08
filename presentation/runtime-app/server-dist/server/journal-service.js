@@ -1,3 +1,6 @@
+import {journalNativeTheme,styleJournalCover} from './journal-art.js';
+import { findPdfVectorRegions, pdfEquationAt, pdfMultilineEquationAt, pdfNumericTables, pdfShortNumericGridAt, normalizePdfTextEvents } from './pdf-vector-regions.js';
+import { equationParts } from '../core/native-equations.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,13 +15,15 @@ const W=13.333333,H=7.5;
 export const MAX_JOURNAL_BYTES=50*1024*1024;
 
 export function decodeJournal(body) {
-    const keys = ['name', 'base64', 'fontFamily', 'fontScale', 'density', 'includeSpeakerNotes', 'interactiveLinks', 'presenterContext', 'motion', 'reviewOutput', 'sourcePagesOnly', 'editableSource', 'renderPreview', 'journalRole'];
+    const keys = ['name', 'base64', 'fontFamily', 'fontScale', 'density', 'includeSpeakerNotes', 'interactiveLinks', 'presenterContext', 'motion', 'reviewOutput', 'sourcePagesOnly', 'editableSource', 'renderPreview', 'journalRole', 'generateCoverArtwork', 'artModel', 'exactSlideCount'];
     const invalidOptions = body && (
+        (body.exactSlideCount !== undefined && (!Number.isInteger(body.exactSlideCount) || body.exactSlideCount < 1 || body.exactSlideCount > 40)) ||
         (body.journalRole !== undefined && !['full-copy','content'].includes(body.journalRole)) ||
         (body.motion !== undefined && !['none', 'keynote'].includes(body.motion)) ||
         (body.fontScale !== undefined && (!Number.isFinite(body.fontScale) || body.fontScale < .85 || body.fontScale > 1.15)) ||
         (body.density !== undefined && !['comfortable', 'compact'].includes(body.density)) ||
-        ['includeSpeakerNotes', 'interactiveLinks', 'reviewOutput', 'sourcePagesOnly', 'editableSource', 'renderPreview'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean') ||
+        (body.artModel!==undefined && !['gpt-6-luna','gpt-6.1-terra'].includes(body.artModel)) ||
+        ['includeSpeakerNotes', 'interactiveLinks', 'reviewOutput', 'sourcePagesOnly', 'editableSource', 'renderPreview', 'generateCoverArtwork'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean') ||
         (body.presenterContext !== undefined && (typeof body.presenterContext !== 'string' || body.presenterContext.length > 3000))
     );
     if(!body||Object.keys(body).some(key=>!keys.includes(key))||invalidOptions||(body.fontFamily!==undefined&&!["Arial", "Aptos", "Calibri", "Cambria", "Century Gothic", "Comic Sans MS", "Garamond", "Georgia", "Helvetica", "Inter", "Lato", "Montserrat", "Open Sans", "Poppins", "Roboto", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"].includes(body.fontFamily))||typeof body.name!=='string'||body.name.length>120||!/\.pdf$/i.test(body.name)||typeof body.base64!=='string'||body.base64.length>Math.ceil(MAX_JOURNAL_BYTES/3)*4||/[^A-Za-z0-9+/=]/.test(body.base64))throw Error('JOURNAL_INVALID');
@@ -83,13 +88,59 @@ function numericAttributes(tag) {
         .map(([,key,value])=>[key,Number(value)]));
 }
 
-async function collectPdfVisuals(pdf, dir, pages, images, visuals, signal, imageLayoutXml) {
-    const figures=[];
-    for (const visual of visuals) {
-        const page=pages[visual.page-1];
-        const data=await cropRegion(images.get(page.number),page,visual.region);
-        if(data)figures.push({page:page.number,caption:visual.caption,data});
+function pdfTextEvents(lines, visuals, tableBudget) {
+    const text=lines.map(line=>line.text);
+    const events=[];
+    const tables=pdfNumericTables(lines,visuals);
+    for(let index=0;index<lines.length;index++){
+        const line=lines[index];
+        const table=tables.get(index);
+        if(table&&(!table.sourceRegion||tableBudget>0)){
+            if(table.sourceRegion){
+                events.push({y:line.yMin,x:line.xMin-1,region:table.sourceRegion,sourceTable:true});
+                tableBudget--;
+            }
+            events.push({y:line.yMin,x:line.xMin,text:table.text});
+            index=table.end;
+            continue;
+        }
+        const shortGrid=pdfShortNumericGridAt(lines,index,visuals);
+        if(shortGrid){
+            events.push({y:line.yMin,x:line.xMin,text:shortGrid.text});
+            index=shortGrid.end;
+            continue;
+        }
+        const multiline=pdfMultilineEquationAt(text,index);
+        if(multiline){
+            const last=lines[multiline.end];
+            // A glyph or image between formula rows can carry a missing operator.
+            // Keep the original reading order unless all visible content is text.
+            const interrupted=visuals.some(event=>event.y>=line.yMin && event.y<=last.yMax);
+            if(!interrupted){
+                try{
+                    equationParts(multiline.text,{x:0,y:0,w:11.69,h:5});
+                    events.push({y:line.yMin,x:line.xMin,text:multiline.text});
+                    index=multiline.end;
+                    continue;
+                }catch(error){
+                    if(!['MATH_SYNTAX','MATH_UNSUPPORTED','MATH_LAYOUT_SPACE'].includes(error.message))throw error;
+                }
+            }
+        }
+        const equation=pdfEquationAt(text,index);
+        if(equation){
+            events.push({y:line.yMin,x:line.xMin,text:'\\['},
+                {y:lines[index+1].yMin,x:lines[index+1].xMin,text:equation.split("\n")[1]},
+                {y:lines[index+2].yMin,x:lines[index+2].xMin,text:'\\]'});
+            index+=2;
+            continue;
+        }
+        events.push({y:line.yMin,x:line.xMin,text:line.text});
     }
+    return events;
+}
+
+async function readEmbeddedPdfImages(pdf, dir, pages, signal, imageLayoutXml) {
     let layout=imageLayoutXml;
     if(layout===undefined){
         layout='';
@@ -105,7 +156,8 @@ async function collectPdfVisuals(pdf, dir, pages, images, visuals, signal, image
     const regionsByPage=new Map();
     for(const [,tag,body] of layout.matchAll(/<page\s+([^>]+)>([\s\S]*?)<\/page>/g)){
         const page=numericAttributes(tag);
-        if(!images.has(page.number)||!page.width||!page.height)continue;
+        const original=pages[page.number-1];
+        if(!original||!page.width||!page.height)continue;
         const seen=new Set();
         const regions=[];
         for(const [imageTag] of body.matchAll(/<image\b[^>]+>/g)){
@@ -117,22 +169,60 @@ async function collectPdfVisuals(pdf, dir, pages, images, visuals, signal, image
             const key=[x,y,w,h,file].join(',');
             if(seen.has(key))continue;
             seen.add(key);
-            regions.push({x,y,w,h,file});
+            regions.push({ x:x/page.width*original.width, y:y/page.height*original.height,
+                w:w/page.width*original.width, h:h/page.height*original.height, file });
         }
-        regionsByPage.set(page.number,{page,regions:regions.sort((a,b)=>a.y-b.y||a.x-b.x)});
+        regionsByPage.set(page.number,regions.sort((a,b)=>a.y-b.y||a.x-b.x));
     }
+    return regionsByPage;
+}
+
+async function collectPdfVisuals(pdf, dir, pages, images, visuals, signal, imageLayoutXml) {
+    const figures=[];
+    for (const visual of visuals) {
+        const page=pages[visual.page-1];
+        const data=await cropRegion(images.get(page.number),page,visual.region);
+        if(data)figures.push({page:page.number,caption:visual.caption,data});
+    }
+    const regionsByPage=await readEmbeddedPdfImages(pdf,dir,pages,signal,imageLayoutXml);
     const fullCopyVisuals=[];
+    const embeddedCount=[...regionsByPage.values()].reduce((total, regions)=>total+regions.length,0);
+    let remainingVectors=Math.max(0,200-embeddedCount);
     let source='';
     const addText = text => { source += (source ? '\n' : '') + text; };
     for(const original of pages){
-        const layout=regionsByPage.get(original.number);
-        const events=original.lines.map(line=>({y:line.yMin,x:line.xMin,text:line.text}));
-        for(const region of layout?.regions || []){
-            events.push({y:region.y/layout.page.height*original.height,x:region.x/layout.page.width*original.width,region});
+        const events=[];
+        const embedded=regionsByPage.get(original.number)||[];
+        for(const region of embedded) events.push({y:region.y,x:region.x,region});
+        // Keep the existing image inventory intact when the document is at its asset limit.
+        if(remainingVectors && original.lines.length){
+            const pageImage=images.get(original.number);
+            const vectors=await findPdfVectorRegions(pageImage,original,embedded);
+            for(const region of vectors.slice(0,Math.min(remainingVectors,16))){
+                events.push({y:region.y+region.h/2,x:region.x,region,vector:true});
+                remainingVectors--;
+            }
+        }
+        const textEvents=normalizePdfTextEvents(pdfTextEvents(original.lines,events,remainingVectors),events,original.lines);
+        remainingVectors-=textEvents.filter(event=>event.sourceTable).length;
+        events.push(...textEvents);
+        for(const event of textEvents.filter(item=>!item.inlineRun&&/^[.!?]$/.test(item.text))){
+            const matches=events.filter(({vector,region})=>vector &&
+                Math.abs(event.y-region.y)<=6 &&
+                event.x-region.x-region.w>=-1 &&
+                event.x-region.x-region.w<=6);
+            if(matches.length===1){
+                matches[0].trailingPunctuation=event.text;
+                event.y=matches[0].y;
+                event.x=matches[0].x+.01;
+            }
         }
         for(const event of events.sort((a,b)=>a.y-b.y||a.x-b.x)){
             if(event.text!==undefined){
+                const run=event.inlineRun;
+                if(run && run.start===undefined)run.start=source.length+(source?1:0);
                 addText(event.text);
+                if(run)run.end=source.length;
                 continue;
             }
             const {region}=event;
@@ -141,12 +231,25 @@ async function collectPdfVisuals(pdf, dir, pages, images, visuals, signal, image
                 data=await sharp(await fs.readFile(path.join(dir,region.file)),{limitInputPixels:32e6})
                     .resize({width:2200,height:2200,fit:'inside',withoutEnlargement:true}).png().toBuffer();
             }else{
-                // Geometry supplied by the local verification fixture.
-                data=await cropRegion(images.get(original.number),layout.page,region);
+                data=await cropRegion(images.get(original.number),original,region);
             }
             if(fullCopyVisuals.length>=200)throw Error('DOCUMENT_IMAGE_LIMIT');
-            if(data)fullCopyVisuals.push({page:original.number,caption:`Image ${fullCopyVisuals.length+1}, PDF page ${original.number}`,
-                visualKind:'inline',sourceOffset:source.length+(source?1:0),data});
+            if(data){
+              const asset={page:original.number,
+                caption:event.sourceTable?`Original table, PDF page ${original.number}`:event.vector?`Vector detail, PDF page ${original.number}`:`Image ${fullCopyVisuals.length+1}, PDF page ${original.number}`,
+                visualKind:'inline',sourceOffset:source.length+(source?1:0),
+                 ...(event.vector?{pdfRegionHeight:region.h}:{}),data};
+              fullCopyVisuals.push(asset);
+              if(event.trailingPunctuation)asset.trailingPunctuation=event.trailingPunctuation;
+              if(event.inlineRun)event.inlineRun.assets.push(asset);
+            }
+        }
+        for(const run of new Set(textEvents.map(event=>event.inlineRun).filter(Boolean))){
+            if(run.start===undefined || run.end===undefined)continue;
+            for(const asset of run.assets){
+                asset.inlineRunStart=run.start;
+                asset.inlineRunEnd=run.end;
+            }
         }
     }
     return {figures,fullCopyVisuals,source};
@@ -292,7 +395,72 @@ async function createSourcePageDeck(pdf,dir,pages,{signal,reviewOutput,motion,ed
     return {bytes,manifest:{pages:pages.length,visuals:[],slides:pptx._slides.length,generatedReview:review}};
 }
 
-export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,inspectOnly=false,captureSource=false,capturePdfVisuals=false,imageLayoutXml,standardHeadings=false,fontFamily='Arial',fontScale=1,density='comfortable',includeSpeakerNotes=true,interactiveLinks=false,presenterContext='',motion='none',reviewOutput=false,sourcePagesOnly=false,allowSourcePageCopy=false,editableSource=false,journalRole="full-copy"}={}) {
+async function fixedJournalDeck(pdf,dir,pages,meta,options) {
+    const { exactSlideCount:count,sourcePagesOnly,fontFamily,fontScale,density,
+        includeSpeakerNotes,presenterContext,motion,reviewOutput,signal,pageImage,artDirection,interactiveLinks }=options;
+    const pptx=new pptxgen();
+    pptx.layout='LAYOUT_WIDE';pptx.title=meta.title;pptx.author=meta.authors;
+    pptx.journalTypography={journalFont:fontFamily,journalFontScale:fontScale,journalDensity:density};
+    const evidence=pages.flatMap(page=>page.lines.flatMap(line=>(line.text.match(/\S+/g)||[]).map(text=>({text,page:page.number}))));
+    const imageMode=sourcePagesOnly||evidence.length<count, notes=[],generatedReview=[];
+    const images=new Map();
+    const design=artDirection&&!imageMode?await journalNativeTheme(artDirection,meta,[{title:meta.title,paragraphs:[]}],dir):undefined;
+    for(let i=0;i<count;i++){
+        signal?.throwIfAborted();
+        const start=Math.floor(i*evidence.length/count);
+        const end=Math.floor((i+1)*evidence.length/count);
+        const excerpts=evidence.slice(start,Math.max(end,start+1));
+        const page=imageMode?pages[Math.floor(i*pages.length/count)]:pages[(excerpts[0]?.page||1)-1];
+        const title=i===0?meta.title:imageMode?'Source PDF page '+page.number:'Research findings · '+(i+1);
+        const slide=newSlide(pptx,title.slice(0,115),i+1);
+        if(i===0&&design?.palette)slide.background={color:design.palette.light.slice(1)};
+        let items=[],preview;
+        if(imageMode){
+            if(!images.has(page.number)){
+                let file;
+                if(pageImage)file=await pageImage(page.number);
+                else{
+                    const prefix=path.join(dir,'selected-page-'+page.number);
+                    await native('pdftoppm',['-f',String(page.number),'-l',String(page.number),'-singlefile','-scale-to','1600','-png',pdf,prefix],{signal});
+                    file=prefix+'.png';
+                }
+                const data=await fs.readFile(file),info=await sharp(data).metadata();
+                images.set(page.number,{data,width:info.width,height:info.height});
+            }
+            let {data,width,height}=images.get(page.number);
+            const first=Math.ceil((page.number-1)*count/pages.length);
+            const portions=Math.ceil(page.number*count/pages.length)-first;
+            if(portions>1){
+                const top=Math.floor(height*(i-first)/portions);
+                const bottom=Math.floor(height*(i-first+1)/portions);
+                data=await sharp(data).extract({left:0,top,width,height:bottom-top}).png().toBuffer();
+                height=bottom-top;
+            }
+            slide.addImage({data:'image/png;base64,'+data.toString('base64'),...contain(width,height,{x:.55,y:1.12,w:12.2,h:5.72}),altText:'Source PDF page '+page.number});
+            if(reviewOutput)preview='data:image/jpeg;base64,'+(await sharp(data).resize({width:360}).jpeg().toBuffer()).toString('base64');
+        }else{
+            const text=excerpts.map(item=>item.text).join(' ');
+            const segment=text.length>570?text.slice(0,565).replace(/\s+\S*$/,'')+'…':text;
+            items=[segment];
+            addText(slide,segment,{x:.72,y:1.38,w:11.85,h:4.9},{fontSize:22,fit:'shrink'});
+            addText(slide,'Source: PDF pages '+[...new Set(excerpts.map(item=>item.page))].join(', '),{x:.72,y:6.55,w:11.85,h:.38},{fontSize:11,fit:'shrink'});
+        }
+        if(interactiveLinks&&i+1<count)
+            addText(slide,'Next slide',{x:10.5,y:7.08,w:1.5,h:.25},{fontSize:10,hyperlink:{slide:i+2}});
+        const note=[i===0&&presenterContext,...items,sourceNote(meta,page.number)].filter(Boolean).join('\n\n');
+        if(includeSpeakerNotes)slide.addNotes(note);
+        notes.push(note);
+        if(reviewOutput)generatedReview.push({title,items,pages:[page.number],image:preview});
+    }
+    let bytes=Buffer.from(await pptx.write({outputType:'nodebuffer',compression:true}));
+    if(motion==='keynote')bytes=(await addNativeMotion(bytes)).bytes;
+    bytes=await officeCompatiblePdfDeck(bytes);
+    const verification=await verifyJournalDeck(bytes,{pages:0,visuals:[],appendix:[],notes,includeSpeakerNotes});
+    return {bytes,manifest:{pages:pages.length,slides:count,exactSlideCount:count,visuals:[],metadata:meta,
+        verification, ...(reviewOutput?{generatedReview}:{}),...(design?{deckArt:design.summary}:{})}};
+}
+
+export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,artDirection,inspectOnly=false,captureSource=false,capturePdfVisuals=false,imageLayoutXml,standardHeadings=false,fontFamily='Arial',fontScale=1,density='comfortable',includeSpeakerNotes=true,interactiveLinks=false,presenterContext='',motion='none',reviewOutput=false,sourcePagesOnly=false,allowSourcePageCopy=false,editableSource=false,journalRole="full-copy",exactSlideCount}={}) {
     const temporaryRoot=path.resolve(os.tmpdir());
     const dir=await fs.mkdtemp(path.join(temporaryRoot,'notepreso-journal-'));
     if(path.dirname(path.resolve(dir))!==temporaryRoot)throw Error('JOURNAL_INVALID');
@@ -312,6 +480,11 @@ export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,i
             }).join('\n\n');
             return {pages:pages.length,pagesWithText:textPages.length,planningSource,visuals:[],review:[]};
         };
+        if(exactSlideCount&&!inspectOnly){
+            const meta=journalMetadata(pages,name,{includeUpperTitle:standardHeadings});
+            return await fixedJournalDeck(pdf,dir,pages,meta,{exactSlideCount,sourcePagesOnly,fontFamily,fontScale,density,
+                includeSpeakerNotes,presenterContext,motion,reviewOutput,signal,pageImage,artDirection,interactiveLinks});
+        }
         if (sourcePagesOnly) {
             if (inspectOnly) return {manifest:sourceManifest()};
             return await createSourcePageDeck(pdf,dir,pages,{signal,reviewOutput,motion,editableSource,fontFamily,fontScale,density,interactiveLinks});
@@ -349,8 +522,16 @@ export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,i
             ? 'data:image/jpeg;base64,' + (await sharp(data).resize({width:420,height:420,fit:'inside',withoutEnlargement:true}).flatten({background:'#fff'}).jpeg({quality:70}).toBuffer()).toString('base64')
             : undefined;
         if (standardHeadings && journalRole === 'full-copy') {
+            let embedded = new Map();
+            try {
+                embedded = await readEmbeddedPdfImages(pdf,dir,pages,signal,imageLayoutXml);
+            } catch (error) {
+                signal?.throwIfAborted();
+                manifest.warnings.push('Could not inventory inline PDF visuals. Original pages are included.');
+            }
             return await buildJournalFullCopy(pages, images, manifest, {
-                dir, signal, fontFamily, fontScale, density, includeSpeakerNotes, interactiveLinks, presenterContext, motion, reviewOutput, thumbnail,
+                dir, signal, artDirection, fontFamily, fontScale, density, includeSpeakerNotes, interactiveLinks, presenterContext, motion, reviewOutput, thumbnail,
+                vectorRegions: (page, image) => findPdfVectorRegions(image,page,embedded.get(page.number)||[]),
                 readRegion: async (page, box, raw) => (await native('pdftotext', [
                     raw ? '-raw' : '-layout', '-enc', 'UTF-8', '-r', '72', '-f', String(page.number), '-l', String(page.number),
                     '-x', String(Math.floor(box.x)), '-y', String(Math.floor(box.y)),
@@ -374,7 +555,11 @@ export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,i
             if (reviewOutput) generatedReview[pptx._slides.indexOf(slide)] = {title, items, pages, image};
         };
         const note=(slide,text)=>{if(includeSpeakerNotes)slide.addNotes(text);notes.push(text);};
+        const design=artDirection?await journalNativeTheme(artDirection,meta,sections,dir):undefined;
+        signal?.throwIfAborted();
+        if(design)manifest.deckArt=design.summary;
         const cover=pptx.addSlide();Object.assign(cover,pptx.journalTypography);cover.background={color:'102D49'};
+        styleJournalCover(pptx,cover,design);
         addText(cover,meta.kind==='review'?'RESEARCH REVIEW':'RESEARCH PRESENTATION',{x:.7,y:.7,w:11.8,h:.4},{fontSize:14,color:'A7CBE8'});
         addText(cover,meta.title,{x:.7,y:1.65,w:11.8,h:2.6},{fontSize:33,color:'FFFFFF',bold:true,objectName:'np-visual-cover-title'});
         addText(cover,meta.authors,{x:.72,y:4.8,w:11.7,h:1.1},{fontSize:17,color:'DDEAF6'});
@@ -445,6 +630,13 @@ export async function createJournalDeck(bytes,name,{signal,layoutXml,pageImage,i
             slide.addImage({data:'image/png;base64,'+im.data.toString('base64'),...box,objectName:`journal-source-page-${page.number}`,altText:`Complete original PDF page ${page.number}`});
             note(slide,`${page.blocks.map(b=>b.text).join('\n\n')}\n\n${sourceNote(meta,page.number)}`);
             appendix.push({page:page.number,slide:pptx._slides.length,imageHash:digest(im.data),imageWidth:im.width,imageHeight:im.height,box});
+        }
+        if(design?.palette){
+            const protectedSlides=new Set(appendix.map(item=>item.slide-1));
+            pptx._slides.forEach((slide,index)=>{
+                if(index>0&&!protectedSlides.has(index))
+                    slide.background={color:(index%2?design.palette.light:design.palette.secondary).slice(1)};
+            });
         }
         let deck=Buffer.from(await pptx.write({outputType:'nodebuffer',compression:true}));
         if (motion === 'keynote') deck = (await addNativeMotion(deck)).bytes;

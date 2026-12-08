@@ -8,7 +8,8 @@ from collections import defaultdict
 from itertools import chain
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
+from typing import Literal
 
 from app.services.deck_ai import generate_json
 from app.services.ppt_editor import EditError, EditedDeck, open_deck, save_deck, text_frames
@@ -156,39 +157,53 @@ def _pages(text):
 
 
 def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None,
-                append_only=False, image_model=None, max_new_slides=None, progress=lambda *_: None,
+                append_only=False, image_model=None, max_new_slides=None, exact_new_slides=None, progress=lambda *_: None,
                 charge=lambda _: None):
     deck = open_deck(path)
     originals = list(deck.slides)
     progress("Planning new slides from your instructions and references…")
     task = (
-        "Append only the minimum new slides requested. If the request describes corrected information, "
+        ("Append the requested exact number of slides. " if exact_new_slides is not None else "Append only the minimum new slides requested. ") +
+        "If the request describes corrected information, "
         "present it in the new slides. Existing slides must remain unchanged. "
         if append_only else
         "Plan exact text replacements on existing slides and/or append new slides. Copy old strings exactly, "
         "as a single substring of a PowerPoint paragraph. Use a specific old substring for each replacement. "
     )
+    response_schema = AppendPlan if append_only else UpdatePlan
+    if exact_new_slides is not None:
+        response_schema = create_model(
+            "FixedAppendPlan", __base__=AppendPlan,
+            add_slides=(list[AddedSlide], Field(min_length=exact_new_slides, max_length=exact_new_slides)),
+            copy_attachment=(Literal[False], ...),
+        )
+    count_instruction = (
+        f"Add exactly {exact_new_slides} new slides. Condense or omit secondary material to fit. "
+        "Use distinct topics and use only supported source material. Set copy_attachment to false. "
+        if exact_new_slides is not None else
+        f"Add at most {max_new_slides} new slides in total, including any appendix. " if max_new_slides is not None else ""
+    )
     plan = generate_json(
-        client, model=model, schema=AppendPlan if append_only else UpdatePlan,
+        client, model=model, schema=response_schema,
         instructions=(
             task +
-            (f"Add at most {max_new_slides} new slides in total, including any appendix. "
-             if max_new_slides is not None else "") +
+            count_instruction +
             "Use only facts supported by the brief, slides, and references. "
             "Apply the requested language to new text; null means follow the deck unless the instruction specifies another. "
             "Choose template_slide as the original slide whose design best fits the content; prefer a body slide, "
             "not a title slide. Use an editable table only for structured data. If there is a table, keep any text brief. "
             "If visuals are enabled, use image_prompt for at most two slides where a new image helps. Describe the "
-            "subject and suitable style. Do not request images with figures or text; put that information in editable content. "
-            "If the user requests a verbatim copy of the whole attachment and it exists, set copy_attachment true, without "
-            "putting that text into add_slides. Otherwise set it false. "
-            "If the instruction cannot be represented, return empty operations with copy_attachment false."
+            "subject and suitable style. Do not request images with figures or text; put that information in editable content. " +
+            ("For a fixed slide count, summarize the relevant material into the requested slides."
+             if exact_new_slides is not None else
+             "If the user requests a verbatim copy of the whole attachment and it exists, set copy_attachment true. "
+             "Otherwise set it false. If the instruction cannot be represented, return empty operations.")
         ),
         data={"instruction": instruction, "output_language": language, "slides": _context(deck),
               "visuals_enabled": bool(image_model),
               "attachment_excerpt": attachment_excerpt or (attachment[:24_000] if attachment else None),
               "attachment_truncated": bool(attachment and len(attachment) > 24_000)},
-        max_output_tokens=5000,
+        max_output_tokens=max(5000, (exact_new_slides or 0) * 400),
     )
     by_slide = defaultdict(list)
     for operation in getattr(plan, "replacements", []):
@@ -214,6 +229,8 @@ def update_deck(path, *, client, model, instruction, language, attachment, attac
         raise EditError("The attachment is too long for a targeted update. Upload only the sections needed.")
     added = len(plan.add_slides) + len(copies)
     if append_only:
+        if exact_new_slides is not None and added != exact_new_slides:
+            raise EditError(f"The planner could not prepare exactly {exact_new_slides} new slides.")
         if not added:
             raise EditError("No new slides were planned. Describe the slides you want to add.")
         if max_new_slides is not None and added > max_new_slides:

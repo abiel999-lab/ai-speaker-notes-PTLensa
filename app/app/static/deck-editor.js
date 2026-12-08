@@ -128,7 +128,7 @@
       const limit = maxSlides?.value;
       if (!isFix && !maxSlides.validity.valid) {
         quote = null;
-        quoteError = 'Choose a maximum between 1 and 249 new slides.';
+        quoteError = 'Choose between 1 and 40 new slides, or leave it blank for Automatic.';
         return renderQuote();
       }
       checking = true;
@@ -161,7 +161,7 @@
             next={...fileQuote,available_credits:account.credits.total};
           }
         } else {
-          const params=new URLSearchParams({model:choice,max_new_slides:limit});
+          const params=new URLSearchParams({model:choice,max_new_slides:limit || 1});
           const response=await processing.read('/api/v1/deck-tools/update/credits?'+params,{cache:'no-store'});
           const data=await response.json().catch(()=>null);
           if (!response.ok || typeof data?.required_credits !== 'number') throw Error(processing.detail(data,'Your balance could not be confirmed.'));
@@ -518,6 +518,10 @@
         if (!await refreshQuote() || revision !== expected ||
             body.get('file') !== selected || body.get('model') !== model.value ||
             (isFix ? body.get('slides') !== range.value : body.get('max_new_slides') !== maxSlides.value)) return;
+      }
+      if (!isFix) {
+        body.delete('max_new_slides');
+        if (maxSlides.value) body.set('exact_new_slides',maxSlides.value);
       }
       await work(async onStatus => {
         onStatus('Checking your session…');

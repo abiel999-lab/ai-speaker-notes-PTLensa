@@ -185,8 +185,13 @@ export async function saveFullCopyPlan(root, owner, workspace, settings, recover
 }
 
 export async function loadDocumentPlan(project,root,settings={}){
- if(project.workspace?.kind!=='document')return undefined;
- let plan;try{plan=JSON.parse(await fs.readFile(fileFor(root,project.ownerId,project.source,project.workspace),'utf8'));}catch{throw Error('DOCUMENT_PLAN_REQUIRED');}
+ const document=project.workspace?.kind==='document';
+ const fixedBrief=project.workspace?.kind==='brief'&&Number.isInteger(settings.creativeSlideCount);
+ if(!document&&!fixedBrief)return undefined;
+ let plan;
+ try{plan=JSON.parse(await fs.readFile(fileFor(root,project.ownerId,project.source,project.workspace),'utf8'));}
+ catch(error){if(fixedBrief&&error.code==='ENOENT')return undefined;throw Error('DOCUMENT_PLAN_REQUIRED');}
+ if(fixedBrief&&!plan.exactSlideCount)return undefined;
  if(plan.sourceHash!==hash(project.source)||plan.resourcesKey!==resourcesKey(project.workspace))throw Error('DOCUMENT_PLAN_REQUIRED');
  if(plan.version===2&&(isFullCopy(project.workspace)||plan.recoveryCode)){
   const scene=buildFullCopyScene(parseFullCopySource(project.source),plan.assets,settings);

@@ -18,12 +18,14 @@ import { validateScene } from "../core/fidelity.js";
 import { suggestSlideLayout } from "../core/slide-assistant.js";
 export function registerGenerationRoutes(app, repo, runner, cfg) {
     registerTemplateText(app, repo, runner, cfg);
+    const usesDocumentLayout = async (project,settings) => project.workspace?.kind==='document' ||
+        Boolean((await loadDocumentPlan(project,cfg.root,settings))?.exactSlideCount);
     const deterministic = async (project,settings) => isFullCopy(project.workspace) ||
         (project.workspace?.kind==='document' && (await loadDocumentPlan(project,cfg.root,settings))?.version===2);
     app.post('/api/projects/:id/quote',async(req,reply)=>{
         const p=await repo.getProject(req.params.id,req.user.id);if(!p)return reply.code(404).send({error:'PROJECT_NOT_FOUND'});
         const body=z.object({settings:settingsSchema,showBlocked:z.boolean().optional()}).strict().parse(req.body);
-        body.settings.documentMode=p.workspace?.kind==='document';
+        body.settings.documentMode=await usesDocumentLayout(p,body.settings);
         if(await deterministic(p,body.settings)){body.settings.useAI=false;body.settings.model='gpt-6-luna';}
         else if(body.settings.creationMode==='creative')body.settings.useAI=true;
         return createQuote(p,body.settings,req.user,cfg,{showBlocked:body.showBlocked});
@@ -61,7 +63,7 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
             if((!documentPlan.exactSlideCount&&actual.size!==documentPlan.assets.length)||documentPlan.assets.some(a=>actual.get(a.assetId)?.hash!==a.hash||actual.get(a.assetId)?.sourceId!==a.sourceId))throw Error('DOCUMENT_PLAN_REQUIRED');
             if(documentPlan.exactSlideCount)documentAssets=documentPlan.assets.map(asset=>actual.get(asset.assetId));
         }
-        settings.documentMode=p.workspace?.kind==='document';
+        settings.documentMode=Boolean(documentPlan);
         const job = {
             ...(settings.documentMode?{documentAssets,documentPlan}:{}),
             ...(coverBranding ? { coverBranding } : {}),
@@ -123,11 +125,14 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
             }
             if(existing)return reply.code(409).send({error:"PROJECT_CONFLICT"});
         }
-        body.settings.documentMode=p.workspace?.kind==='document';
+        body.settings.documentMode=await usesDocumentLayout(p,body.settings);
         if (await deterministic(p,body.settings)) {
             if (body.plan) throw Error("CREATIVE_READ_ONLY");
             body.settings.useAI=false;
             body.settings.model="gpt-6-luna";
+        } else if (body.settings.documentMode) {
+            if (body.plan) throw Error("CREATIVE_READ_ONLY");
+            body.settings.useAI=true;
         } else if (body.settings.creationMode === "creative") {
             if (body.plan)
                 throw new Error("CREATIVE_READ_ONLY");
