@@ -1,3 +1,4 @@
+import {designDeckArt} from './deck-art-direction.js';
 import{applyCoverRole}from'../core/cover-role.js';
 import{resolvePresentationSource}from'../core/source-language.js';
 import {buildFullCopyScene,parseFullCopySource} from '../core/full-copy.js';
@@ -226,6 +227,20 @@ export async function processJob(repo, cfg, id) {
             scene = enriched.scene; visualSummary = enriched.summary;
             Object.assign(imagePaths, photos.paths);
         }
+        let deckArtSummary;
+        if (job.settings.documentMode || job.settings.creationMode==="creative") {
+            await persist("building", 58, "Designing the visual theme and cover artwork");
+            const decorated=await designDeckArt(doc,scene,{
+                jobId:id,directory:dir,assetDirectory:path.join(cfg.root,"assets",job.projectId),
+                key:cfg.key,model,effort:job.settings.reasoningEffort,
+                generateCoverArtwork:job.settings.generateCoverArtwork,
+                coverAssetId:job.settings.coverAssetId,referenceImages:job.settings.creativeAssets,
+                fetchDesign:trackedFetch(repo,job.ownerId,"deck-art-direction",id,model),
+                fetchImage:trackedFetch(repo,job.ownerId,"deck-cover-image",id,"gpt-image-2.5-sunburst"),
+            });
+            scene=decorated.scene;
+            deckArtSummary=decorated.summary;
+        }
         if (!fullCopy && (job.settings.documentMode || job.settings.creationMode === "creative"))
             scene = applyTypography(scene, job.settings);
         if (job.settings.includeSpeakerNotes !== undefined)
@@ -238,9 +253,12 @@ export async function processJob(repo, cfg, id) {
         await persist("verifying", 65, "Checking every source block");
         const branding = job.coverBranding ? { ...job.coverBranding,
             paths: Object.fromEntries((job.coverBranding.logos || []).map(logo => [logo.id, path.join(cfg.root, "assets", job.projectId, logo.id + ".png")])) } : undefined;
+        if(job.documentPlan?.exactSlideCount && scene.slides.length!==job.documentPlan.exactSlideCount)
+            throw Error('DOCUMENT_PLAN_SLIDE_COUNT');
         const { bytes, report } = await exportPptx(doc, scene, imagePaths, job.settings.motion, branding, job.settings.fontFamily);
         if(job.documentPlan?.recoveryCode) report.recovery={code:job.documentPlan.recoveryCode,retainedSource:true};
         if (visualSummary) report.automaticVisuals = visualSummary;
+        if (deckArtSummary) report.deckArt = deckArtSummary;
         await fs.mkdir(dir, { recursive: true });
         const file = path.join(dir, "presentation.pptx");
         await fs.writeFile(file, bytes, { mode: 0o600 });
@@ -298,7 +316,8 @@ export async function processJob(repo, cfg, id) {
         if (generationStarted && !leaseLost && safeErrorCode(e) !== 'JOB_CANCELLED') {
             try {
                 const original = job.presentationLanguageSource?.source ?? job.source;
-                const doc = parseFullCopySource(original);
+                const fixedPlan=job.documentPlan?.exactSlideCount?job.documentPlan:null;
+                const doc=fixedPlan?parseSource(original,'markdown'):parseFullCopySource(original);
                 const imagePaths = {}, assets = [];
                 for (const asset of job.documentAssets ?? []) {
                     const candidate = path.join(cfg.root,'assets',job.projectId,asset.assetId+'.image.png');
@@ -312,7 +331,12 @@ export async function processJob(repo, cfg, id) {
                 await persist('verifying',76,'Checking recovered presentation');
                 let retained=assets;
                 async function attempt(visuals) {
-                    const scene=buildFullCopyScene(doc,visuals,recoverySettings);
+                    const available=new Set(visuals.map(asset=>asset.assetId));
+                    const scene=fixedPlan?buildDocumentScene(doc,{
+                        ...fixedPlan,assets:fixedPlan.assets.filter(asset=>available.has(asset.assetId)),
+                        slides:fixedPlan.slides.map(slide=>({...slide,visualIds:slide.visualIds.filter(assetId=>available.has(assetId))})),
+                    },recoverySettings):buildFullCopyScene(doc,visuals,recoverySettings);
+                    if(fixedPlan&&scene.slides.length!==fixedPlan.exactSlideCount)throw Error('DOCUMENT_PLAN_SLIDE_COUNT');
                     if(job.billing&&scene.slides.length>job.billing.maxSlides)throw Error('BILLING_SLIDE_COUNT_EXCEEDED');
                     return {...await exportPptx(doc,scene,imagePaths,"none",undefined,job.settings.fontFamily),scene};
                 }

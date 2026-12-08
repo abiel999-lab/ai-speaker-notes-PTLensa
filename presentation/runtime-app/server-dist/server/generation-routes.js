@@ -54,11 +54,12 @@ export function registerGenerationRoutes(app, repo, runner, cfg) {
         if (usesPlatform(cfg) && !derived && !user) throw Error('SIGN_IN_REFRESH_REQUIRED');
         const billing = user ? acceptQuote(acceptedQuote,p,settings,user,cfg) : undefined;
         const coverBranding = await snapshotCoverBranding(repo, cfg, p, settings);
-        const documentAssets=await snapshotDocumentAssets(p,cfg.root);
+        let documentAssets=await snapshotDocumentAssets(p,cfg.root);
         const documentPlan=await loadDocumentPlan(p,cfg.root,settings);
         if(documentPlan){
             const actual=new Map(documentAssets.map(a=>[a.assetId,a]));
-            if(actual.size!==documentPlan.assets.length||documentPlan.assets.some(a=>actual.get(a.assetId)?.hash!==a.hash||actual.get(a.assetId)?.sourceId!==a.sourceId))throw Error('DOCUMENT_PLAN_REQUIRED');
+            if((!documentPlan.exactSlideCount&&actual.size!==documentPlan.assets.length)||documentPlan.assets.some(a=>actual.get(a.assetId)?.hash!==a.hash||actual.get(a.assetId)?.sourceId!==a.sourceId))throw Error('DOCUMENT_PLAN_REQUIRED');
+            if(documentPlan.exactSlideCount)documentAssets=documentPlan.assets.map(asset=>actual.get(asset.assetId));
         }
         settings.documentMode=p.workspace?.kind==='document';
         const job = {

@@ -37,7 +37,7 @@ export async function confirmReceived(load, {attempts=8, interval=1250}={}) {
 
 export function creditMessage(quote) {
   if (quote.blocked==='INSUFFICIENT_CREDITS') {
-    return `Up to ${quote.maxSlides} slides · ${quote.maxCredits} AI Credits required · ${quote.balance} available. Short by ${quote.maxCredits-quote.balance} AI Credits.`;
+    return `${quote.exact?"":"Up to "}${quote.maxSlides} ${quote.maxSlides===1?"slide":"slides"} · ${quote.maxCredits} AI Credits required · ${quote.balance} available. Short by ${quote.maxCredits-quote.balance} AI Credits.`;
   }
   if (quote.blocked==='FREE_SLIDE_LIMIT') return `This presentation needs up to ${quote.maxSlides} slides. Your Free preview allows ${quote.previewLimit}.`;
   if (quote.blocked==='FREE_WEEKLY_LIMIT') return 'Your weekly Free previews have been used.';
