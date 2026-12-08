@@ -159,11 +159,25 @@ retry.addEventListener('click',async()=>{
   retry.hidden=false;setBusy(false);
  }
 });
-(async()=>{setBusy(true);try{
+let startingWorkspace=false,workspaceLoaded=false;
+async function startWorkspace(){
+ if(startingWorkspace||workspaceLoaded)return;
+ startingWorkspace=true;setBusy(true);
+ try{
  if(location.hash.startsWith('#ticket=')){const ticket=location.hash.slice(8);history.replaceState(null,'',location.pathname);await api('/api/auth/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})});}
- const session=await api('/api/session');if(!session.authenticated){return;}csrf=session.csrf_token;signedIn=true;$('#login').hidden=true;setBusy(false);if(file.files[0])fileChanged();await loadLanguages();await Promise.all([refreshAccount(),refreshHistory()]);
+ const session=await api('/api/session');if(!session.authenticated){return;}csrf=session.csrf_token;signedIn=true;$('#login').hidden=true;setBusy(false);if(file.files[0])fileChanged();await loadLanguages();await Promise.all([refreshAccount(),refreshHistory()]);workspaceLoaded=true;if($('#status-title').textContent==='RECONNECTING')$('#job-status').hidden=true;
  const saved=remembered(activeKey);
  if(saved&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(saved)){
   job=saved;setBusy(true);message('Checking your saved translation…','PROCESSING');void poll();
  }
- }catch(e){message(errorText(e),'SIGN IN');}})();
+ }catch(e){message(errorText(e),e.status===401?'SIGN IN':'RECONNECTING');}
+ finally{startingWorkspace=false;}
+}
+function restoreWorkspace(){
+ if(!workspaceLoaded){void startWorkspace();return;}
+ void refreshAccount();
+ void refreshHistory();
+}
+window.addEventListener('online',restoreWorkspace);
+window.addEventListener('focus',restoreWorkspace);
+void startWorkspace();

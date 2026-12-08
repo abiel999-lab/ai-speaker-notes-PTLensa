@@ -119,8 +119,12 @@ document.addEventListener('DOMContentLoaded',()=>{
 });
 
 let csrfToken = null;
+function readWorkspaceState(url, headers) {
+  const options = {headers, cache:'no-store'};
+  return window.NotePresoProcessing?.read(url, options) ?? fetch(url, options);
+}
 async function authState(){
-  const res=await fetch('/api/v1/auth/me',{headers:{Accept:'application/json'}});
+  const res=await readWorkspaceState('/api/v1/auth/me',{Accept:'application/json'});
   if(!res.ok) return {authenticated:false};
   const data=await res.json(); csrfToken=data.csrf_token || null; return data;
 }
@@ -565,7 +569,7 @@ function renderAccountPlan(plan){
 
 async function loadAccountPlan(){
   try{
-    const res=await fetch('/api/v1/account/plan',{headers:apiHeaders({Accept:'application/json'})});
+    const res=await readWorkspaceState('/api/v1/account/plan',apiHeaders({Accept:'application/json'}));
     if(res.status===401) return null;
     if(!res.ok) return null;
     const plan=await res.json();

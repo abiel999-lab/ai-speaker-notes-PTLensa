@@ -145,9 +145,20 @@ export async function createApp(cfg) {
         }
     });
     app.addHook("onSend", async (req, reply, payload) => {
-        if (req.url.startsWith("/api/"))
+        if (req.url.startsWith("/api/")) {
             reply.header("Cache-Control", "private, no-store");
+            if (reply.statusCode >= 400)
+                reply.header("X-Request-Id", req.id);
+        }
         return payload;
+    });
+    app.addHook("onResponse", async (req, reply) => {
+        const route = req.routeOptions.url;
+        if (!route?.startsWith("/api/") || (reply.statusCode !== 404 && reply.statusCode < 500))
+            return;
+        console.warn(JSON.stringify({ event: "api_response", requestId: req.id,
+            method: req.method, route, status: reply.statusCode,
+            elapsedMs: Math.round(reply.elapsedTime) }));
     });
     registerPresentationAccess(app,cfg);
     // Workspace HTML is explicit: static fall-through runs not-found hooks again,
@@ -618,7 +629,8 @@ export async function createApp(cfg) {
         if(paymentCodes.includes(msg))return reply.code(402).send({error:msg});
         if(quoteCodes.includes(msg))return reply.code(409).send({error:msg});
         if(docCodes.includes(msg))return reply.code(422).send({error:msg});
-        if(msg==='PLATFORM_UNAVAILABLE')return reply.code(503).send({error:msg});
+        if(msg==='PLATFORM_UNAVAILABLE' || ["08001", "08003", "08006", "53300", "57P01", "57P02", "57P03", "ECONNREFUSED", "ECONNRESET"].includes(error.code))
+            return reply.code(503).header("Retry-After", "2").send({error:"SERVICE_TEMPORARILY_UNAVAILABLE", requestId:req.id});
         const known = [
             "EMPTY_SOURCE",
             "SOURCE_TOO_LARGE",
