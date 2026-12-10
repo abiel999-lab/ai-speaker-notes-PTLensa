@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 from dataclasses import dataclass
@@ -9,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
+from app.core.entitlements import PlanLimitError
+from app.core.execution_lock import execution_lock
 from app.domain.models import PresentationDeck, SlideContent
+
+logger = logging.getLogger(__name__)
 
 
 class ChatLimitError(RuntimeError):
@@ -38,9 +45,11 @@ class JobChatService:
     This avoids sending an entire large deck on every message.
     """
 
-    def __init__(self, settings: Settings, *, client: Any | None = None, history_store: Any | None = None) -> None:
+    def __init__(self, settings: Settings, *, client: Any | None = None, history_store: Any | None = None,
+                 entitlements: Any | None = None) -> None:
         self.settings = settings
         self.history_store = history_store
+        self.entitlements = entitlements
         if client is not None:
             self.client = client
         else:
@@ -122,11 +131,52 @@ class JobChatService:
             path.unlink()
 
     @staticmethod
-    def _pending_response(history: list[dict[str, Any]]) -> dict[str, Any] | None:
-        for item in reversed(history):
-            if item.get("role") == "assistant" and item.get("status") in {"queued", "processing"}:
-                return item
-        return None
+    def _is_pending(item: dict[str, Any]) -> bool:
+        return item.get("role") == "assistant" and item.get("status") in {"queued", "processing"}
+
+    @classmethod
+    def turns(cls, history: list[dict[str, Any]]) -> int:
+        return sum(item.get("role") == "user" for item in cls._without_failed_turns(history))
+
+    @staticmethod
+    def _without_failed_turns(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        failed = {item["request_id"] for item in history
+                  if item.get("role") == "assistant" and item.get("status") == "failed" and item.get("request_id")}
+        return [item for item in history if item.get("request_id") not in failed]
+
+    @contextmanager
+    def active_turn(self, job_dir: Path, *, owner: str, mode: str, scope_key: str, job_id: str | None = None):
+        job_dir.mkdir(parents=True, exist_ok=True)
+        with execution_lock(job_dir / "chat.lock") as acquired:
+            if not acquired:
+                raise ChatBusyError("An AI answer is already processing in this chat.")
+            if mode == "general" and self.history_store is None:
+                history_file = self._history_path(job_dir)
+                try:
+                    if time.time() - history_file.stat().st_mtime > self.settings.job_retention_hours * 3600:
+                        history_file.unlink()
+                except FileNotFoundError:
+                    pass
+            self._recover_pending(job_dir, owner=owner, mode=mode, scope_key=scope_key, job_id=job_id)
+            yield
+
+    def visible_history(self, job_dir: Path, **scope) -> list[dict[str, Any]]:
+        try:
+            with self.active_turn(job_dir, **scope):
+                return self.history(job_dir, **scope)
+        except ChatBusyError:
+            return self.history(job_dir, **scope)
+
+    def _recover_pending(self, job_dir: Path, **scope) -> None:
+        history = self.history(job_dir, **scope)
+        pending = [item for item in history if self._is_pending(item)]
+        if pending:
+            for item in pending:
+                if item.get("quota_key") and self.entitlements is not None:
+                    self.entitlements.release_chat_message(scope["owner"], request_id=item["quota_key"])
+                item.update(status="failed", content="The server interrupted this answer. Send your message again to retry.",
+                            completed_at=self._timestamp())
+            self._save_history(job_dir, history, **scope)
 
     @staticmethod
     def _timestamp() -> str:
@@ -188,9 +238,10 @@ class JobChatService:
 
         scope_key = job_id or job_dir.name
         history = self.history(job_dir, owner=owner, mode="rag", scope_key=scope_key, job_id=job_id)
-        if self._pending_response(history) is not None:
+        if any(self._is_pending(item) for item in history):
             raise ChatBusyError("An AI answer is already processing for this presentation. Please wait for it to finish.")
-        user_turns = sum(1 for item in history if item.get("role") == "user")
+        history = self._without_failed_turns(history)
+        user_turns = self.turns(history)
         if user_turns >= self.settings.chat_max_turns_per_job:
             raise ChatLimitError(
                 f"This presentation reached the chat limit of {self.settings.chat_max_turns_per_job} turns. "
@@ -237,6 +288,7 @@ class JobChatService:
 
         turn = user_turns + 1
         request_id = uuid4().hex
+        quota_key = f"chat:{request_id}" if self.entitlements is not None and owner else None
         referenced_slides = [slide.number for slide in selected]
         now = self._timestamp()
         history.extend(
@@ -259,6 +311,7 @@ class JobChatService:
                     "status": "processing",
                     "request_id": request_id,
                     "started_at": now,
+                    "quota_key": quota_key,
                 },
             ]
         )
@@ -267,6 +320,8 @@ class JobChatService:
         self._save_history(job_dir, history, owner=owner, mode="rag", scope_key=scope_key, job_id=job_id)
 
         try:
+            if quota_key:
+                self.entitlements.reserve_chat_message(owner, request_id=quota_key)
             response = self.client.responses.create(
                 model=selected_model,
                 instructions=(
@@ -287,7 +342,12 @@ class JobChatService:
             answer = (getattr(response, "output_text", None) or "").strip()
             if not answer:
                 raise RuntimeError("The AI returned an empty chat response.")
+        except PlanLimitError:
+            self._save_history(job_dir, history[:-2], owner=owner, mode="rag", scope_key=scope_key, job_id=job_id)
+            raise
         except Exception as exc:
+            if quota_key:
+                self.entitlements.release_chat_message(owner, request_id=quota_key)
             self._mark_pending_result(
                 job_dir=job_dir,
                 owner=owner,
@@ -316,6 +376,7 @@ class JobChatService:
             referenced_slides=referenced_slides,
             model=selected_model,
         )
+        self._finish_usage(owner, quota_key)
         return ChatResult(
             answer=answer,
             model=selected_model,
@@ -342,9 +403,10 @@ class JobChatService:
         chat_dir.mkdir(parents=True, exist_ok=True)
         scope_key = "general"
         history = self.history(chat_dir, owner=owner, mode="general", scope_key=scope_key)
-        if self._pending_response(history) is not None:
+        if any(self._is_pending(item) for item in history):
             raise ChatBusyError("An AI answer is already processing in this chat. Please wait for it to finish.")
-        user_turns = sum(1 for item in history if item.get("role") == "user")
+        history = self._without_failed_turns(history)
+        user_turns = self.turns(history)
         if user_turns >= self.settings.chat_max_turns_per_job:
             raise ChatLimitError(
                 f"This chat reached the limit of {self.settings.chat_max_turns_per_job} turns. "
@@ -362,6 +424,7 @@ class JobChatService:
 
         turn = user_turns + 1
         request_id = uuid4().hex
+        quota_key = f"chat:{request_id}" if self.entitlements is not None and owner else None
         now = self._timestamp()
         history.extend(
             [
@@ -384,12 +447,15 @@ class JobChatService:
                     "status": "processing",
                     "request_id": request_id,
                     "started_at": now,
+                    "quota_key": quota_key,
                 },
             ]
         )
         self._save_history(chat_dir, history, owner=owner, mode="general", scope_key=scope_key)
 
         try:
+            if quota_key:
+                self.entitlements.reserve_chat_message(owner, request_id=quota_key)
             response = self.client.responses.create(
                 model=selected_model,
                 instructions=(
@@ -409,7 +475,12 @@ class JobChatService:
             answer = (getattr(response, "output_text", None) or "").strip()
             if not answer:
                 raise RuntimeError("The AI returned an empty chat response.")
+        except PlanLimitError:
+            self._save_history(chat_dir, history[:-2], owner=owner, mode="general", scope_key=scope_key)
+            raise
         except Exception as exc:
+            if quota_key:
+                self.entitlements.release_chat_message(owner, request_id=quota_key)
             self._mark_pending_result(
                 job_dir=chat_dir,
                 owner=owner,
@@ -438,12 +509,21 @@ class JobChatService:
             referenced_slides=[],
             model=selected_model,
         )
+        self._finish_usage(owner, quota_key)
         return ChatResult(
             answer=answer,
             model=selected_model,
             turn=turn,
             referenced_slides=[],
         )
+
+    def _finish_usage(self, owner: str | None, quota_key: str | None) -> None:
+        if not quota_key:
+            return
+        try:
+            self.entitlements.finish_chat_message(owner, request_id=quota_key)
+        except Exception:
+            logger.exception("chat_usage_finalize_failed")
 
     def _select_slides(
         self,

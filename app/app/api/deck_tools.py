@@ -6,12 +6,12 @@ import shutil
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
-from json import dumps
+from contextlib import contextmanager
+from json import dumps, loads
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Literal
-from threading import BoundedSemaphore
+from threading import Lock
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.api.suite_routes import FIXER, PRESENTATION, UPDATE_DRAFT, host_product
 from app.core.entitlements import PlanLimitError
+from app.core.execution_lock import execution_lock
 from app.core.model_policy import PRO_MODELS, credits_for_slides
 from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, OpenAIModel, PresentationDeck
@@ -41,18 +42,14 @@ router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
 QAModel = Literal[OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra, OpenAIModel.gpt_6_2_sol]
 
-# One deck-tool operation per app process to bound peak memory and temporary files.
-_slots = BoundedSemaphore(1)
-
-
 @contextmanager
-def deck_slot():
-    if not _slots.acquire(blocking=False):
-        raise HTTPException(429, "Deck tools are busy. Please try again shortly.")
-    try:
+def deck_slot(request: Request, *, staging: bool = False):
+    root = request.app.state.settings.storage_dir / "_deck_tasks"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with execution_lock(root / ("submit.lock" if staging else "worker.lock"), wait=staging) as acquired:
+        if not acquired:
+            raise HTTPException(429, "Deck tools are busy. Please try again shortly.")
         yield
-    finally:
-        _slots.release()
 
 
 def tool_origin(request: Request, kind: str) -> None:
@@ -84,13 +81,17 @@ def access(request: Request, kind: str):
     return identity.owner_key, service.client, service.settings.openai_chat_model
 
 
+def reserve_ai_usage(entitlements, owner: str, **kwargs):
+    try:
+        entitlements.reserve_chat_message(owner, **kwargs)
+    except PlanLimitError as exc:
+        raise HTTPException(402, str(exc)) from None
+
+
 @contextmanager
 def ai_usage(request: Request, owner: str):
     entitlements = request.app.state.entitlements
-    try:
-        entitlements.reserve_chat_message(owner)
-    except PlanLimitError as exc:
-        raise HTTPException(402, str(exc)) from None
+    reserve_ai_usage(entitlements, owner)
     try:
         yield
     except Exception as exc:
@@ -142,9 +143,9 @@ def uploaded_pptx(request: Request, upload: UploadFile, *, repair: bool = False,
         yield path
 
 
-def parse_deck(request: Request, path: Path) -> tuple[PresentationDeck, dict[int, str]]:
+def parse_deck(state, path: Path) -> tuple[PresentationDeck, dict[int, str]]:
     try:
-        return request.app.state.parser.parse_with_notes(path)
+        return state.parser.parse_with_notes(path)
     except Exception:
         raise HTTPException(422, "This PowerPoint could not be read. Save it as a new PPTX and try again.") from None
 
@@ -159,12 +160,12 @@ def qa_context(request: Request, path: Path | None = None, job_id: UUID | None =
         try:
             deck = PresentationDeck.model_validate_json(metadata.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            deck, notes = parse_deck(request, path)
+            deck, notes = parse_deck(request.app.state, path)
         else:
             notes = {}
         notes.update(JobChatService._checkpoint_notes(path.parent))
     else:
-        deck, notes = parse_deck(request, path)
+        deck, notes = parse_deck(request.app.state, path)
     context = slide_context(deck, notes)
     if not context:
         raise HTTPException(422, "The deck needs selectable slide text or speaker notes.")
@@ -185,7 +186,7 @@ def qa(
             raise HTTPException(402, "Terra and Sol require an active Pro account.")
     if (file is None) == (job_id is None):
         raise HTTPException(422, "Select one PowerPoint to prepare questions.")
-    with deck_slot():
+    with deck_slot(request):
         if job_id is not None:
             context = qa_context(request, job_id=job_id)
         else:
@@ -225,7 +226,7 @@ def fix(
     owner, client, model = access(request, "fix")
     if not instruction.strip():
         raise HTTPException(422, "Describe the formatting change you want.")
-    with deck_slot(), uploaded_pptx(request, file) as path:
+    with deck_slot(request), uploaded_pptx(request, file) as path:
         try:
             with ai_usage(request, owner):
                 result = fix_deck(path, client=client, model=model, instruction=instruction.strip())
@@ -245,7 +246,7 @@ def update(
     owner, client, model = access(request, "update")
     if not instruction.strip():
         raise HTTPException(422, "Describe the update you want.")
-    with deck_slot(), uploaded_pptx(request, file, update=True) as path:
+    with deck_slot(request), uploaded_pptx(request, file, update=True) as path:
         try:
             text = attachment_text(attachment.filename or "", attachment.file.read(UPDATE_ATTACHMENT_BYTES + 1)) if attachment else None
             with ai_usage(request, owner):
@@ -258,28 +259,36 @@ def update(
 Tool = Literal["qa", "fix", "update"]
 FixMode = Literal["improve", "format", "repair"]
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deck-tools")
+_scheduled = Lock()
 
 
-@contextmanager
-def deck_credits(request, owner, record, count):
-    wallet = request.app.state.entitlements
-    tool = {"fix": "ppt_fixer", "update": "deck_update"}[record["kind"]]
-    key = tool + ":" + uuid4().hex
+def task_usage_key(path):
+    return f"deck:{path.parent.name}:{path.name}"
+
+
+def public_task(record):
+    private = {"failure", "usage", "attempts", "resumable", "submitted"}
+    return {key: value for key, value in record.items() if key not in private}
+
+
+def reserve_deck_credits(state, owner, path, record, count):
+    record["usage"] = "slides"
+    deck_tasks.save(path, record)
     try:
-        wallet.reserve_slide_credits(
+        state.entitlements.reserve_slide_credits(
             owner, credits=credits_for_slides(record["model"], count), job_id=record["id"],
-            idempotency_key=key, metadata={"tool": tool, "model": record["model"], "slides": count},
+            idempotency_key=task_usage_key(path),
+            metadata={"tool": {"fix": "ppt_fixer", "update": "deck_update"}[record["kind"]],
+                      "model": record["model"], "slides": count},
         )
     except PlanLimitError as exc:
         raise HTTPException(402, str(exc)) from None
-    try:
-        yield
-    except Exception:
-        try:
-            wallet.refund_slide_credits(owner, reservation_key=key, idempotency_key=key + ":refund")
-        except Exception:
-            logger.exception("deck_credit_refund_failed task=%s", record["id"])
-        raise
+
+
+def reserve_task_message(state, owner, path, record):
+    record["usage"] = "message"
+    deck_tasks.save(path, record)
+    reserve_ai_usage(state.entitlements, owner, request_id=task_usage_key(path))
 
 
 def save_output(edited, output):
@@ -329,11 +338,11 @@ def save_progress(path, record, message, done=None, total=None):
     deck_tasks.save(path, record)
 
 
-def process_fix(request, owner, path, record, options, service):
+def process_fix(state, owner, path, record, options, service, complete):
     mode = options["fix_mode"]
     source = path / options["input_name"]
     output = path / "result.pptx"
-    settings = request.app.state.settings
+    settings = state.settings
 
     def progress(message, done=None, total=None):
         save_progress(path, record, message, done, total)
@@ -369,31 +378,29 @@ def process_fix(request, owner, path, record, options, service):
             if numbers[-1] > len(deck.slides):
                 raise EditError("The selected range extends past the last slide.")
             progress("Improving selected slides…", 0, len(numbers))
-            with deck_credits(request, owner, record, len(numbers)):
-                edited = improve_deck(
-                    deck, client=service.client, model=record["model"], instruction=options["instruction"],
-                    slides=numbers, formatting=options["formatting"],
-                    progress=lambda done, total: progress(f"Improved {done} of {total} selected slides.", done, total),
-                )
-                save_output(edited, output)
-                save_validated_deck_result(settings, path, record)
+            reserve_deck_credits(state, owner, path, record, len(numbers))
+            edited = improve_deck(
+                deck, client=service.client, model=record["model"], instruction=options["instruction"],
+                slides=numbers, formatting=options["formatting"], complete=complete,
+                progress=lambda done, total: progress(f"Improved {done} of {total} selected slides.", done, total),
+            )
+            save_output(edited, output)
         elif options["instruction"]:
-            with ai_usage(request, owner):
-                edited = fix_deck(source, client=service.client, model=service.settings.openai_chat_model,
-                                  instruction=options["instruction"], formatting=options["formatting"])
-                save_output(edited, output)
+            reserve_task_message(state, owner, path, record)
+            edited = fix_deck(source, client=service.client, model=service.settings.openai_chat_model,
+                              instruction=options["instruction"], formatting=options["formatting"], complete=complete)
+            save_output(edited, output)
         else:
             edited = fix_deck(source, client=None, model="", instruction="", formatting=options["formatting"])
             save_output(edited, output)
         comparison = {"items": edited.changes, "total": edited.total_changes}
         numbers = sorted({item["slide"] for item in edited.changes})
-    if not record.get("output_validated"):
-        save_validated_deck_result(settings, path, record)
+    record["comparison"] = comparison
+    save_validated_deck_result(settings, path, record)
     progress("Preparing the slide comparison…")
     if mode is not None:
         record["preview"] = render_fix_preview(settings, None if record.get("mode") == "inspection" else source, output, numbers[:12])
         record["preview_total"] = len(numbers)
-    record["comparison"] = comparison
 
 
 def requested_slides(value: str) -> list[int]:
@@ -439,7 +446,7 @@ def quote_fixer(
     request: Request, file: UploadFile = File(...),
 ):
     owner = tool_identity(request, "fix", mutate=True).owner_key
-    with deck_slot(), uploaded_pptx(request, file) as source:
+    with deck_slot(request, staging=True), uploaded_pptx(request, file) as source:
         count = checked_slide_count(source, [])
     result = slide_credit_quote(request, owner, OpenAIModel.gpt_6_luna, count)
     result["rates"] = {
@@ -474,31 +481,36 @@ def require_slide_balance(quote: dict) -> None:
         })
 
 
-def finish_task(request: Request, owner: str, path: Path, record: dict, options: dict) -> None:
+def finish_task(state, owner: str, path: Path, record: dict, options: dict) -> None:
     stage = "setup"
+    complete = deck_tasks.checkpointed_generation(path)
     try:
-        service = request.app.state.chat_service
+        service = state.chat_service
         needs_ai = record["kind"] != "fix" or options["fix_mode"] == "improve" or (
             options["fix_mode"] != "repair" and bool(options["instruction"])
         )
         if needs_ai and (not service or service.client is None):
             raise HTTPException(503, "Deck AI is temporarily unavailable.")
-        source_id = options["job_id"]
-        path_to_deck = path / "input.pptx"
+        path_to_deck = path / options["input_name"]
         kind = record["kind"]
         if kind == "qa":
             stage = "read_slides"
-            context = qa_context(request, path_to_deck, source_id)
+            context = options["context"]
+            if context is None:
+                deck, notes = parse_deck(state, path_to_deck)
+                context = slide_context(deck, notes)
+                if not context:
+                    raise HTTPException(422, "The deck needs selectable slide text or speaker notes.")
             stage = "prepare_questions"
-            with ai_usage(request, owner):
-                result = prepare_questions(
-                    service.client, record.get("model") or service.settings.openai_chat_model, context, options["language"],
-                    audience=options["audience"], count=options["count"], focus=options["focus"],
-                )
+            reserve_task_message(state, owner, path, record)
+            result = prepare_questions(
+                service.client, record["model"], context, options["language"],
+                audience=options["audience"], count=options["count"], focus=options["focus"], complete=complete,
+            )
             record["questions"] = result.model_dump()["items"]
         elif kind == "fix":
             stage = "repair" if options["fix_mode"] == "repair" else "edit_slides"
-            process_fix(request, owner, path, record, options, service)
+            process_fix(state, owner, path, record, options, service, complete)
         else:
             def progress(message, done=None, total=None):
                 save_progress(path, record, message, done, total)
@@ -514,31 +526,32 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
             excerpt = "\n\n".join(source[:budget] for source in sources)
             modern = bool(record.get("model"))
             stage = "edit_slides"
-            with ExitStack() as guards:
-                if not modern:
-                    guards.enter_context(ai_usage(request, owner))
-                edited = update_deck(
-                    path_to_deck, client=service.client, model=record.get("model") or service.settings.openai_chat_model,
-                    instruction=options["instruction"], language=options["language"],
-                    attachment="\n\n".join(sources) or None, attachment_excerpt=excerpt or None,
-                    append_only=modern, progress=progress,
-                    image_model=service.settings.openai_deck_image_model if modern and options["generate_images"] else None,
-                    max_new_slides=options.get("max_new_slides"),
-                    exact_new_slides=options.get("exact_new_slides"),
-                    charge=lambda count: guards.enter_context(deck_credits(request, owner, record, count)),
-                )
-                save_output(edited, path / "result.pptx")
-                save_validated_deck_result(request.app.state.settings, path, record)
+            if not modern:
+                reserve_task_message(state, owner, path, record)
+            edited = update_deck(
+                path_to_deck, client=service.client, model=record.get("model") or service.settings.openai_chat_model,
+                instruction=options["instruction"], language=options["language"],
+                attachment="\n\n".join(sources) or None, attachment_excerpt=excerpt or None,
+                append_only=modern, progress=progress, complete=complete,
+                image_model=service.settings.openai_deck_image_model if modern and options["generate_images"] else None,
+                max_new_slides=options["max_new_slides"],
+                exact_new_slides=options["exact_new_slides"],
+                charge=lambda count: reserve_deck_credits(state, owner, path, record, count),
+            )
+            save_output(edited, path / "result.pptx")
+            record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
+            record["warnings"] = edited.warnings
+            save_validated_deck_result(state.settings, path, record)
             if modern:
                 stage = "render_preview"
                 progress("Rendering your new PowerPoint slides…")
                 numbers = sorted({item["slide"] for item in edited.changes})
-                record["preview"] = render_fix_preview(request.app.state.settings, None, path / "result.pptx", numbers[:12])
+                record["preview"] = render_fix_preview(state.settings, None, path / "result.pptx", numbers[:12])
                 record["preview_total"] = edited.total_changes
-                record["warnings"] = edited.warnings
-            record["comparison"] = {"items": edited.changes, "total": edited.total_changes}
-        record["status"] = "completed"
     except Exception as exc:
+        if record.get("output_validated"):
+            logger.warning("deck_preview_skipped id=%s type=%s", record["id"], type(exc).__name__)
+            return
         category = "INTERNAL_ERROR"
         http_status = None
         if isinstance(exc, HTTPException):
@@ -554,22 +567,82 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
             error = str(exc)
         else:
             error = "This job could not finish. Try submitting it again."
-        record.update(status="failed", error=error, failure={
+        record.update(error=error, failure={
             "category": category, "http_status": http_status, "stage": stage,
         })
+        deck_tasks.save(path, record)
         logger.warning("deck_task_failed id=%s kind=%s stage=%s category=%s http_status=%s type=%s",
                        record["id"], record["kind"], stage, category, http_status, type(exc).__name__)
-    finally:
+
+
+def run_task(state, path, record):
+    options = loads((path / "options.json").read_bytes())
+    owner = options.pop("owner")
+    if deck_tasks.task_path(state.settings.storage_dir, owner, UUID(record["id"])) != path:
+        raise ValueError("Invalid deck task owner or identifier.")
+    if options["formatting"] is not None:
+        options["formatting"] = FormatEdit.model_validate(options["formatting"])
+    if record.get("output_validated") and (path / "result.pptx").is_file():
+        record["message"] = "PowerPoint recovered. Preview may be unavailable."
+    elif "failure" not in record:
+        record.pop("output_validated", None)
+        if record.get("attempts", 0) >= deck_tasks.MAX_ATTEMPTS:
+            record.update(error="The job was interrupted several times. Submit it again to retry.",
+                          failure={"category": "INTERRUPTED", "stage": "recovery"})
+        else:
+            record["attempts"] = record.get("attempts", 0) + 1
+            save_progress(path, record, "Resuming your job…" if record["attempts"] > 1 else "Starting your job…")
+            finish_task(state, owner, path, record, options)
+    if "failure" in record:
+        key = task_usage_key(path)
+        if record.get("usage") == "slides":
+            try:
+                state.entitlements.refund_slide_credits(owner, reservation_key=key, idempotency_key=key + ":refund")
+            except KeyError:
+                pass  # A crash before the reservation committed requires no refund.
+        elif record.get("usage") == "message":
+            state.entitlements.release_chat_message(owner, request_id=key)
+        (path / "result.pptx").unlink(missing_ok=True)
+        record["status"] = "failed"
+    else:
+        record.update(status="completed", progress=100)
+    record["updated"] = time.time()
+    deck_tasks.save(path, record)
+    if record["status"] == "completed" and record.get("usage") == "message":
         try:
-            (path / options["input_name"]).unlink(missing_ok=True)
-            for attachment_path in path.glob("attachment-*"):
-                attachment_path.unlink(missing_ok=True)
-            if record["status"] != "completed":
-                (path / "result.pptx").unlink(missing_ok=True)
-            record["updated"] = time.time()
-            deck_tasks.save(path, record)
+            state.entitlements.finish_chat_message(owner, request_id=task_usage_key(path))
+        except Exception:
+            logger.exception("deck_usage_finalize_failed id=%s", record["id"])
+    for pattern in ("input.*", "attachment-*", "ai-*.json", "*.tmp", "*.working.pptx", "options.json"):
+        for artifact in path.glob(pattern):
+            artifact.unlink(missing_ok=True)
+
+
+def schedule_deck_tasks(state):
+    if not _scheduled.acquire(blocking=False):
+        return
+
+    def drain():
+        try:
+            root = state.settings.storage_dir / "_deck_tasks"
+            if not root.is_dir():
+                return
+            with execution_lock(root / "worker.lock") as acquired:
+                if not acquired:
+                    return
+                for path, record in deck_tasks.pending(root):
+                    try:
+                        run_task(state, path, record)
+                    except Exception:
+                        logger.exception("deck_task_recovery_failed id=%s", record["id"])
         finally:
-            _slots.release()
+            _scheduled.release()
+
+    try:
+        _worker.submit(drain)
+    except BaseException:
+        _scheduled.release()
+        raise
 
 
 @router.post("/{kind}/jobs/{task_id}", status_code=202)
@@ -598,7 +671,7 @@ def start_task(
     if existing:
         if existing["kind"] != kind:
             raise HTTPException(409, "This job identifier is already in use.")
-        return existing
+        return public_task(existing)
     if (file is None) == (job_id is None) or (kind != "qa" and job_id is not None):
         raise HTTPException(422, "Choose one PowerPoint to continue.")
     if attachment and kind != "update":
@@ -631,31 +704,69 @@ def start_task(
     if (max_new_slides is not None or exact_new_slides is not None) and (kind != "update" or model is None):
         raise HTTPException(422, "A new-slide limit applies to AI Deck Update.")
     source_job = _owned_job(request, str(job_id)) if job_id is not None else None
-    if not _slots.acquire(blocking=False):
-        raise HTTPException(429, "Another deck job is processing. Try again shortly.")
-    created = False
-    input_name = "input.pptx"
+    root = path.parent.parent
+    now = time.time()
+    record = {
+        "id": str(task_id), "kind": kind, "status": "processing",
+        "filename": Path(file.filename or "presentation.pptx").name if file else source_job.original_filename,
+        "updated": now, "submitted": now, "resumable": True,
+    }
+    if kind == "qa":
+        record["model"] = model or request.app.state.settings.openai_chat_model
+    if kind == "update" and model:
+        record["model"] = model
+    if draft:
+        record["draft"] = draft
+    if fix_mode:
+        record["mode"] = fix_mode
+    if fix_mode == "improve":
+        record["model"] = model or OpenAIModel.gpt_6_luna
+    options = dict(
+        owner=owner, context=None, instruction=instruction, language=language,
+        formatting=formatting.model_dump(mode="json") if formatting else None,
+        fix_mode=fix_mode, slides=selected_slides, input_name="input.pptx",
+        audience=audience, count=count, focus=focus.strip(), generate_images=generate_images,
+        max_new_slides=max_new_slides, exact_new_slides=exact_new_slides,
+    )
+    with deck_slot(request, staging=True):
+        existing = deck_tasks.read(path)
+        if existing:
+            if existing["kind"] != kind:
+                raise HTTPException(409, "This job identifier is already in use.")
+            return public_task(existing)
+        if len(deck_tasks.pending(root)) >= deck_tasks.QUEUE_LIMIT:
+            raise HTTPException(429, "The deck queue is full. Try again shortly.")
+        if job_id is not None:
+            options["context"] = qa_context(request, job_id=job_id)
+        stage_task(request, path, record, options, file, attachment)
+    schedule_deck_tasks(request.app.state)
+    return public_task(record)
+
+
+def stage_task(request, path, record, options, file, attachment):
+    if not deck_tasks.available(path):
+        raise HTTPException(503, "Deck tools are temporarily at capacity. Try again later.")
+    if path.exists():
+        raise HTTPException(409, "This submission already exists. Check its status.")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    staging = Path(mkdtemp(prefix="staging-", dir=path.parent))
+    kind, fix_mode, model = record["kind"], options["fix_mode"], record.get("model")
+    check_credits = request.app.state.settings.auth_enabled
+    owner = options["owner"]
     try:
-        if not deck_tasks.available(path):
-            raise HTTPException(503, "Deck tools are temporarily at capacity. Try again later.")
-        try:
-            path.mkdir(parents=True, mode=0o700)
-            created = True
-        except FileExistsError:
-            raise HTTPException(409, "This submission already exists. Check its status.") from None
         if file is not None:
             with uploaded_pptx(request, file, repair=fix_mode == "repair", update=kind == "update") as staged:
-                if request.app.state.settings.auth_enabled and fix_mode == "improve":
-                    count = checked_slide_count(staged, selected_slides)
-                    require_slide_balance(slide_credit_quote(request, owner, model or OpenAIModel.gpt_6_luna, count))
-                elif request.app.state.settings.auth_enabled and kind == "update" and model:
+                if check_credits and fix_mode == "improve":
+                    count = checked_slide_count(staged, options["slides"])
+                    require_slide_balance(slide_credit_quote(request, owner, model, count))
+                elif check_credits and kind == "update" and model:
                     count = checked_slide_count(staged, [])
-                    planned_count = exact_new_slides or max_new_slides or 1
+                    planned_count = options["exact_new_slides"] or options["max_new_slides"] or 1
                     if count + planned_count > 250:
                         raise HTTPException(422, "Choose a smaller new-slide limit so the deck stays within 250 slides.")
                     require_slide_balance(slide_credit_quote(request, owner, model, planned_count))
-                input_name = staged.name
-                shutil.move(staged, path / input_name)
+                options["input_name"] = staged.name
+                shutil.move(staged, staging / staged.name)
         names = []
         remaining = UPDATE_ATTACHMENT_BYTES
         if len(attachment or []) > 5:
@@ -663,7 +774,7 @@ def start_task(
         for index, reference in enumerate(attachment or []):
             if reference.size is not None and reference.size > remaining:
                 raise HTTPException(413, "Reference files may total up to 50 MB.")
-            target = path / f"attachment-{index}"
+            target = staging / f"attachment-{index}"
             with target.open("wb") as output:
                 while chunk := reference.file.read(min(1024 * 1024, remaining + 1)):
                     remaining -= len(chunk)
@@ -673,37 +784,13 @@ def start_task(
             if not target.stat().st_size:
                 raise HTTPException(422, "Reference files must not be empty.")
             names.append(Path(reference.filename or "").name)
-        record = {
-            "id": str(task_id), "kind": kind, "status": "processing",
-            "filename": Path(file.filename or "presentation.pptx").name if file else source_job.original_filename,
-            "updated": time.time(),
-        }
-        if kind == "qa":
-            record["model"] = model or request.app.state.settings.openai_chat_model
-        if kind == "update" and model:
-            record["model"] = model
-        if draft:
-            record["draft"] = draft
-        if fix_mode:
-            record["mode"] = fix_mode
-        if fix_mode == "improve":
-            record["model"] = model or OpenAIModel.gpt_6_luna
-        deck_tasks.save(path, record)
-        options = dict(
-            job_id=job_id, instruction=instruction, language=language, formatting=formatting,
-            fix_mode=fix_mode, slides=selected_slides, input_name=input_name,
-            attachment_names=names,
-            audience=audience, count=count, focus=focus.strip(),
-            generate_images=generate_images,
-            max_new_slides=max_new_slides, exact_new_slides=exact_new_slides,
-        )
-        _worker.submit(finish_task, request, owner, path, record.copy(), options)
-    except BaseException:
-        if created:
-            shutil.rmtree(path, ignore_errors=True)
-        _slots.release()
-        raise
-    return record
+        options["attachment_names"] = names
+        deck_tasks.write_json(staging / "options.json", options)
+        deck_tasks.save(staging, record)
+        staging.rename(path)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def owned_task(request: Request, kind: Tool, task_id: UUID):
@@ -725,7 +812,9 @@ def recent_tasks(request: Request, kind: Tool, offset: int = Query(0, ge=0)):
 @router.get("/{kind}/jobs/{task_id}")
 def task_status(request: Request, kind: Tool, task_id: UUID):
     _, record = owned_task(request, kind, task_id)
-    return JSONResponse({key: value for key, value in record.items() if key != "failure"},
+    if record["status"] == "processing":
+        schedule_deck_tasks(request.app.state)
+    return JSONResponse(public_task(record),
                         headers={"Cache-Control": "private, no-store"})
 
 

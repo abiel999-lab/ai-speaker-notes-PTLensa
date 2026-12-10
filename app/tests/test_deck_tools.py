@@ -1,5 +1,6 @@
 import io
 import json
+from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 from threading import Event
@@ -15,11 +16,13 @@ from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches
 from xlsxwriter import Workbook
 
+from app.api import deck_tools as api
 from app.api.deck_tools import router
 from app.core.auth import COOKIE_NAME, SessionManager
 from app.core.config import Settings
-from app.core.entitlements import PlanLimitError
-from app.services import deck_tasks
+from app.core.database import DatabaseChatHistoryStore, DatabaseManager
+from app.core.entitlements import EntitlementService, PlanLimitError
+from app.services import chat, deck_tasks
 from app.services.ppt_editor import PPTX_TYPE
 from app.services.ppt_parser import PptxParser
 from app.services.update_attachment import attachment_text
@@ -81,26 +84,38 @@ class Quota:
         self.used = 0
         self.blocked = False
         self.available = 1000
+        self.reservations = {}
 
-    def reserve_chat_message(self, owner):
+    def reserve_chat_message(self, owner, *, request_id=None):
         assert owner == "alice"
         if self.blocked:
             raise PlanLimitError("Quota spent.", code="chat_quota_exhausted")
+        if request_id and request_id in self.reservations:
+            return
+        if request_id:
+            self.reservations[request_id] = 1
         self.used += 1
 
-    def release_chat_message(self, owner):
+    def release_chat_message(self, owner, *, request_id=None):
         assert owner == "alice"
-        self.used -= 1
+        self.used -= self.reservations.pop(request_id, 0) if request_id else 1
+
+    def finish_chat_message(self, owner, *, request_id):
+        assert owner == "alice"
+        self.reservations.pop(request_id, None)
 
     def account_snapshot(self, owner):
         return {"plan": "pro", "credits": {"total": self.available}}
 
-    def reserve_slide_credits(self, owner, *, credits, **kwargs):
+    def reserve_slide_credits(self, owner, *, credits, idempotency_key, **kwargs):
+        if idempotency_key in self.reservations:
+            return
+        self.reservations[idempotency_key] = credits
         self.used += credits
         self.reserved = credits
 
-    def refund_slide_credits(self, owner, **kwargs):
-        self.used -= self.reserved
+    def refund_slide_credits(self, owner, *, reservation_key, **kwargs):
+        self.used -= self.reservations.pop(reservation_key, 0)
 
 
 @pytest.fixture
@@ -119,6 +134,152 @@ def service(tmp_path):
 
 def files_for(data):
     return {"file": ("report.pptx", data, PPTX_TYPE)}
+
+
+class InterruptedWorker(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("kind,form,answer,charge", [
+    ("qa", {"count": 3}, {"items": [{"question": "What were sales?", "answer": "12 units", "slides": [1]}]}, 1),
+    ("fix", {"fix_mode": "improve", "font": "Aptos", "slides": "1"},
+     {"edits": [], "rewrites": [], "tables": []}, 1),
+    ("update", {"instruction": "Add a summary", "model": "gpt-6.2-sol", "exact_new_slides": 1},
+     {"add_slides": [{"title": "Summary", "text": "Sales were 12 units.", "template_slide": 1}],
+      "copy_attachment": False}, 6),
+])
+def test_deck_job_resumes_after_ai_without_reupload_or_double_charge(
+    service, presentation, monkeypatch, kind, form, answer, charge,
+):
+    client, headers, app, model, quota = service
+    model.answers = [answer]
+    task_id = uuid4()
+    url = f"/api/v1/deck-tools/{kind}/jobs/{task_id}"
+    path = deck_tasks.task_path(app.state.settings.storage_dir, "alice", task_id)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "schedule_deck_tasks", lambda _: None)
+        assert client.post(url, headers=headers, files=files_for(presentation), data=form).status_code == 202
+        real_checkpoint = deck_tasks.checkpointed_generation
+
+        def interrupted_checkpoint(path):
+            def interrupt_after_result(*args, **kwargs):
+                result = real_checkpoint(path)(*args, **kwargs)
+                if kind == "qa":
+                    raise InterruptedWorker
+                return result
+            return interrupt_after_result
+
+        def interrupt_before_export(edited, output):
+            edited.file.close()
+            raise InterruptedWorker
+
+        patch.setattr(deck_tasks, "checkpointed_generation", interrupted_checkpoint)
+        patch.setattr(api, "save_output", interrupt_before_export)
+        with pytest.raises(InterruptedWorker):
+            api.run_task(app.state, path, deck_tasks.read(path))
+    assert quota.used == charge and len(model.calls) == 1
+    assert (path / "input.pptx").is_file()
+    assert not (path / "result.pptx").exists()
+    monkeypatch.setattr(api, "render_fix_preview", lambda *_: [])
+    api.schedule_deck_tasks(app.state)
+    assert wait_for_job(client, url)["status"] == "completed"
+    result = client.get(url + "/download")
+    assert result.status_code == 200
+    if kind == "qa":
+        assert "12 units" in result.text
+    else:
+        assert len(Presentation(io.BytesIO(result.content)).slides) == (3 if kind == "update" else 2)
+    assert quota.used == charge and len(model.calls) == 1
+
+
+def test_deck_queue_caps_pending_work_and_drains_fifo(service, presentation, monkeypatch):
+    client, headers, app, model, quota = service
+    base = "/api/v1/deck-tools/qa/jobs/"
+    submitted = []
+    seen = []
+    actual_run = api.run_task
+
+    def track_run(state, path, record):
+        seen.append(record["id"])
+        actual_run(state, path, record)
+
+    monkeypatch.setattr(api, "run_task", track_run)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "schedule_deck_tasks", lambda _: None)
+        for _ in range(deck_tasks.QUEUE_LIMIT):
+            task_id = str(uuid4())
+            assert client.post(base + task_id, headers=headers, files=files_for(presentation)).status_code == 202
+            submitted.append(task_id)
+        assert client.post(base + str(uuid4()), headers=headers, files=files_for(presentation)).status_code == 429
+        assert client.post(base + submitted[0], headers=headers).status_code == 202
+    model.answers = [{"items": [{"question": "Q", "answer": "A", "slides": [1]}]}] * len(submitted)
+    api.schedule_deck_tasks(app.state)
+    for task_id in submitted:
+        assert wait_for_job(client, base + task_id)["status"] == "completed"
+    assert seen == submitted
+    assert quota.used == len(submitted)
+
+
+@pytest.mark.parametrize("mode", ["general", "rag"])
+def test_chat_interrupt_releases_reserved_turn_and_can_answer_again(tmp_path, presentation, mode):
+    db = DatabaseManager(f"sqlite:///{(tmp_path / 'test.sqlite').as_posix()}")
+    db.init_schema()
+    settings = Settings(storage_dir=tmp_path)
+    entitlements = EntitlementService(db, settings)
+    directory = tmp_path / "presentation"
+    directory.mkdir()
+    if mode == "rag":
+        source = directory / "input.pptx"
+        source.write_bytes(presentation)
+        deck, _ = PptxParser().parse_with_notes(source)
+        (directory / "presentation.json").write_text(deck.model_dump_json(), encoding="utf-8")
+    owner, job_id = "alice", str(uuid4()) if mode == "rag" else None
+    scope = {"owner": owner, "mode": mode, "scope_key": job_id or "general", "job_id": job_id}
+    history_store = DatabaseChatHistoryStore(db)
+
+    def interrupted(**_):
+        assert history_store.load(**scope)[-1]["status"] == "processing"
+        raise InterruptedWorker
+
+    def service(create):
+        client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        return chat.JobChatService(settings, client=client, history_store=history_store, entitlements=entitlements)
+
+    def ask(service):
+        if mode == "rag":
+            return service.ask(job_dir=directory, owner=owner, job_id=job_id, message="What were sales?")
+        return service.ask_general(chat_dir=directory, owner=owner, message="What were sales?")
+
+    before = service(interrupted)
+    with pytest.raises(InterruptedWorker), before.active_turn(directory, **scope):
+        with pytest.raises(chat.ChatBusyError), before.active_turn(directory, **scope):
+            pass
+        ask(before)
+    assert db.get_monthly_usage(owner)["chat_messages"] == 1
+    recovered = service(lambda **_: SimpleNamespace(output_text="12 units"))
+    history = recovered.visible_history(directory, **scope)
+    assert history[-1]["status"] == "failed"
+    assert recovered.turns(history) == 0
+    assert db.get_monthly_usage(owner)["chat_messages"] == 0
+    with recovered.active_turn(directory, **scope):
+        assert ask(recovered).answer == "12 units"
+    assert recovered.turns(recovered.visible_history(directory, **scope)) == 1
+    assert db.get_monthly_usage(owner)["chat_messages"] == 1
+
+
+def test_chat_reservation_is_idempotent_and_refunds_original_month(tmp_path):
+    db = DatabaseManager(f"sqlite:///{(tmp_path / 'test.sqlite').as_posix()}")
+    db.init_schema()
+    dec = datetime(2026, 12, 31, tzinfo=UTC)
+    jan = datetime(2027, 1, 1, tzinfo=UTC)
+    assert db.reserve_monthly_usage("alice", counter="chat_messages", limit=3, now=dec, request_id="abc")[0]
+    assert db.reserve_monthly_usage("alice", counter="chat_messages", limit=3, now=jan, request_id="abc")[0]
+    assert db.reserve_monthly_usage("alice", counter="chat_messages", limit=3, now=jan)[0]
+    assert db.get_monthly_usage("alice", now=dec)["chat_messages"] == 1
+    db.release_chat_usage_reservation("alice", "abc")
+    db.release_chat_usage_reservation("alice", "abc")
+    assert db.get_monthly_usage("alice", now=dec)["chat_messages"] == 0
+    assert db.get_monthly_usage("alice", now=jan)["chat_messages"] == 1
 
 
 def test_credit_check_covers_fixer_selection_and_blocks_before_ai(service, presentation):

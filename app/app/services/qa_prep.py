@@ -57,9 +57,9 @@ def slide_context(
 
 def prepare_questions(
     client, model: str, context: list[dict], language: Language | None, *,
-    audience: str = "general", count: int = 6, focus: str = "",
+    audience: str = "general", count: int = 6, focus: str = "", complete=generate_json,
 ) -> Questions:
-    result = generate_json(
+    result = complete(
         client,
         model=model,
         instructions=(

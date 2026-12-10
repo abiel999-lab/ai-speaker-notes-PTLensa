@@ -158,7 +158,7 @@ def _pages(text):
 
 def update_deck(path, *, client, model, instruction, language, attachment, attachment_excerpt=None,
                 append_only=False, image_model=None, max_new_slides=None, exact_new_slides=None, progress=lambda *_: None,
-                charge=lambda _: None):
+                charge=lambda _: None, complete=generate_json):
     deck = open_deck(path)
     originals = list(deck.slides)
     progress("Planning new slides from your instructions and references…")
@@ -183,7 +183,7 @@ def update_deck(path, *, client, model, instruction, language, attachment, attac
         if exact_new_slides is not None else
         f"Add at most {max_new_slides} new slides in total, including any appendix. " if max_new_slides is not None else ""
     )
-    plan = generate_json(
+    plan = complete(
         client, model=model, schema=response_schema,
         instructions=(
             task +

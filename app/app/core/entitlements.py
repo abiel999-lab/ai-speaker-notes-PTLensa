@@ -745,10 +745,13 @@ class EntitlementService:
             metadata=metadata,
         )
 
-    def reserve_chat_message(self, owner: str) -> dict[str, Any]:
+    def reserve_chat_message(self, owner: str, *, request_id: str | None = None) -> dict[str, Any]:
         snapshot = self.account_snapshot(owner)
         policy = self.policy(snapshot["plan"])
         if self.db is None:
+            return snapshot
+
+        if request_id is not None and self.db.has_chat_usage_reservation(owner, request_id):
             return snapshot
 
         if snapshot["plan"] == "pro" and self.credit_snapshot(owner)["total"] == 0:
@@ -761,6 +764,7 @@ class EntitlementService:
             owner,
             counter="chat_messages",
             limit=policy.monthly_chat_messages,
+            request_id=request_id,
         )
         if not allowed:
             raise PlanLimitError(
@@ -770,7 +774,14 @@ class EntitlementService:
             )
         return self.account_snapshot(owner)
 
-    def release_chat_message(self, owner: str) -> None:
+    def release_chat_message(self, owner: str, *, request_id: str | None = None) -> None:
         if self.db is None:
             return
+        if request_id is not None:
+            self.db.release_chat_usage_reservation(owner, request_id)
+            return
         self.db.release_monthly_usage(owner, counter="chat_messages")
+
+    def finish_chat_message(self, owner: str, *, request_id: str) -> None:
+        if self.db is not None:
+            self.db.finish_chat_usage_reservation(owner, request_id)

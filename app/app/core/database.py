@@ -112,6 +112,14 @@ class UsagePeriodRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class ChatUsageReservationRow(Base):
+    __tablename__ = "chat_usage_reservations"
+
+    owner: Mapped[str] = mapped_column(String(255), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class FreeWeeklyUsageRow(Base):
     __tablename__ = "free_weekly_usage"
     owner: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -1687,6 +1695,10 @@ class DatabaseManager:
             row = session.get(UsagePeriodRow, (owner, start))
             return self._usage_dict(row, start=start, end=end)
 
+    def has_chat_usage_reservation(self, owner: str, request_id: str) -> bool:
+        with self.session() as session:
+            return session.get(ChatUsageReservationRow, (owner, request_id)) is not None
+
     def reserve_monthly_usage(
         self,
         owner: str,
@@ -1696,6 +1708,7 @@ class DatabaseManager:
         increment: int = 1,
         vision_increment: int = 0,
         now: datetime | None = None,
+        request_id: str | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         if counter not in {"presentation_jobs", "chat_messages"}:
             raise ValueError("Unsupported usage counter.")
@@ -1707,6 +1720,11 @@ class DatabaseManager:
 
         for attempt in range(2):
             with self.session() as session:
+                if request_id is not None:
+                    self._lock_credit_owner(session, owner)
+                    if session.get(ChatUsageReservationRow, (owner, request_id)) is not None:
+                        row = session.get(UsagePeriodRow, (owner, start))
+                        return True, self._usage_dict(row, start=start, end=end)
                 stmt = select(UsagePeriodRow).where(
                     UsagePeriodRow.owner == owner,
                     UsagePeriodRow.period_start == start,
@@ -1742,11 +1760,35 @@ class DatabaseManager:
                 if vision_increment:
                     row.vision_jobs = int(row.vision_jobs) + vision_increment
                 row.updated_at = current_time
+                if request_id is not None:
+                    session.add(ChatUsageReservationRow(owner=owner, request_id=request_id, period_start=start))
                 session.commit()
                 session.refresh(row)
                 return True, self._usage_dict(row, start=start, end=end)
 
         raise RuntimeError("Unable to reserve usage quota.")
+
+    def release_chat_usage_reservation(self, owner: str, request_id: str) -> None:
+        with self.session() as session:
+            period = session.execute(delete(ChatUsageReservationRow).where(
+                ChatUsageReservationRow.owner == owner,
+                ChatUsageReservationRow.request_id == request_id,
+            ).returning(ChatUsageReservationRow.period_start)).scalar_one_or_none()
+            if period is not None:
+                session.execute(update(UsagePeriodRow).where(
+                    UsagePeriodRow.owner == owner,
+                    UsagePeriodRow.period_start == period,
+                    UsagePeriodRow.chat_messages > 0,
+                ).values(chat_messages=UsagePeriodRow.chat_messages - 1))
+            session.commit()
+
+    def finish_chat_usage_reservation(self, owner: str, request_id: str) -> None:
+        with self.session() as session:
+            session.execute(delete(ChatUsageReservationRow).where(
+                ChatUsageReservationRow.owner == owner,
+                ChatUsageReservationRow.request_id == request_id,
+            ))
+            session.commit()
 
     def release_monthly_usage(
         self,

@@ -35,10 +35,11 @@ class FormatPlan(BaseModel):
     edits: list[FormatEdit] = Field(max_length=12)
 
 
-def fix_deck(path, *, client, model: str, instruction: str, formatting: FormatEdit | None = None):
+def fix_deck(path, *, client, model: str, instruction: str, formatting: FormatEdit | None = None,
+             complete=generate_json):
     if not instruction and formatting:
         return format_deck(path, FormatPlan(edits=[formatting]))
-    plan = generate_json(
+    plan = complete(
         client, model=model, schema=FormatPlan,
         instructions=(
             "Convert the user's requested PowerPoint formatting into edits. Supported changes are "
@@ -101,7 +102,7 @@ def _rewrite_runs(paragraph, original, revised):
         run.text = "".join(text)
 
 
-def improve_deck(deck, *, client, model, instruction, slides, formatting, progress):
+def improve_deck(deck, *, client, model, instruction, slides, formatting, progress, complete=generate_json):
     result = EditedDeck(io.BytesIO())
     deadline = time.monotonic() + 360
     for start in range(0, len(slides), 8):
@@ -138,7 +139,7 @@ def improve_deck(deck, *, client, model, instruction, slides, formatting, progre
                 raise EditError("The deck took too long to improve. Select a smaller slide range and try again.")
             items = context[index:index + 35]
             allowed = {item["id"] for item in items}
-            plan = generate_json(
+            plan = complete(
                 client, model=model, schema=ImprovePlan,
                 instructions=(
                     "Improve this PowerPoint inside its existing design. Rewrite awkward or dense text into clear, concise, "

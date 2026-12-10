@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 import hashlib
-import time
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
@@ -12,7 +12,7 @@ from app.api.routes import _owned_job, _reject_cross_site_browser_request, _requ
 from app.core.entitlements import PlanLimitError
 from app.core.model_policy import PRO_MODELS
 from app.domain.models import JobStatus, OpenAIModel
-from app.services.chat import ChatBusyError, ChatLimitError
+from app.services.chat import ChatBusyError, ChatLimitError, JobChatService
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["chat"])
 general_router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
@@ -59,15 +59,22 @@ def _processing_state(history: list[dict[str, object]]) -> tuple[bool, str | Non
 def _general_chat_dir(request: Request) -> Path:
     identity = _require_api_access(request)
     key = hashlib.sha256(identity.owner_key.encode("utf-8")).hexdigest()[:24]
-    directory = Path(request.app.state.settings.storage_dir) / "_general_chat" / key
-    history_file = directory / "chat.json"
-    retention_seconds = request.app.state.settings.job_retention_hours * 3600
-    if history_file.exists() and time.time() - history_file.stat().st_mtime > retention_seconds:
-        try:
-            history_file.unlink()
-        except OSError:
-            pass
-    return directory
+    return Path(request.app.state.settings.storage_dir) / "_general_chat" / key
+
+
+@contextmanager
+def chat_turn(service, directory, **scope):
+    try:
+        with service.active_turn(directory, **scope):
+            yield
+    except ChatBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PlanLimitError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+    except ChatLimitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @general_router.get("")
@@ -76,8 +83,8 @@ def general_chat_history(request: Request) -> dict[str, object]:
     directory = _general_chat_dir(request)
     service = request.app.state.chat_service
     identity = _require_api_access(request)
-    history = service.history(directory, owner=identity.owner_key, mode="general", scope_key="general") if service else []
-    turns = sum(1 for item in history if item.get("role") == "user")
+    history = service.visible_history(directory, owner=identity.owner_key, mode="general", scope_key="general") if service else []
+    turns = JobChatService.turns(history)
     processing, active_request_id = _processing_state(history)
     return {
         "messages": history,
@@ -97,29 +104,15 @@ def general_chat(request: Request, payload: ChatRequest) -> ChatResponse:
     _require_chat_model(request, identity.owner_key, payload.model)
     if not settings.openai_configured or request.app.state.chat_service is None:
         raise HTTPException(status_code=503, detail="Chat AI is unavailable because OpenAI is not configured.")
-    try:
-        request.app.state.entitlements.reserve_chat_message(identity.owner_key)
-    except PlanLimitError as exc:
-        raise HTTPException(status_code=402, detail=str(exc)) from exc
-    try:
-        result = request.app.state.chat_service.ask_general(
-            chat_dir=_general_chat_dir(request),
+    service = request.app.state.chat_service
+    directory = _general_chat_dir(request)
+    with chat_turn(service, directory, owner=identity.owner_key, mode="general", scope_key="general"):
+        result = service.ask_general(
+            chat_dir=directory,
             message=payload.message,
             model=payload.model.value if payload.model else None,
             owner=identity.owner_key,
         )
-    except ChatBusyError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ChatLimitError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except Exception:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise
     return ChatResponse(
         answer=result.answer,
         model=result.model,
@@ -135,11 +128,8 @@ def clear_general_chat(request: Request):
     service = request.app.state.chat_service
     if service:
         chat_dir = _general_chat_dir(request)
-        history = service.history(chat_dir, owner=identity.owner_key, mode="general", scope_key="general")
-        processing, _ = _processing_state(history)
-        if processing:
-            raise HTTPException(status_code=409, detail="Wait for the active AI response to finish before clearing chat.")
-        service.clear(chat_dir, owner=identity.owner_key, mode="general", scope_key="general")
+        with chat_turn(service, chat_dir, owner=identity.owner_key, mode="general", scope_key="general"):
+            service.clear(chat_dir, owner=identity.owner_key, mode="general", scope_key="general")
     return None
 
 
@@ -149,10 +139,10 @@ def chat_history(request: Request, job_id: UUID) -> dict[str, object]:
     identity = _require_api_access(request)
     job = _owned_job(request, str(job_id))
     service = request.app.state.chat_service
-    history = service.history(
+    history = service.visible_history(
         Path(job.input_path).parent, owner=identity.owner_key, mode="rag", scope_key=str(job_id), job_id=str(job_id)
     ) if service else []
-    turns = sum(1 for item in history if item.get("role") == "user")
+    turns = JobChatService.turns(history)
     processing, active_request_id = _processing_state(history)
     return {
         "messages": history,
@@ -175,31 +165,17 @@ def chat(request: Request, job_id: UUID, payload: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=503, detail="Chat AI is unavailable because OpenAI is not configured.")
     if job.status != JobStatus.completed:
         raise HTTPException(status_code=409, detail="Chat AI becomes available after the presentation job is completed.")
-    try:
-        request.app.state.entitlements.reserve_chat_message(identity.owner_key)
-    except PlanLimitError as exc:
-        raise HTTPException(status_code=402, detail=str(exc)) from exc
-    try:
-        result = request.app.state.chat_service.ask(
-            job_dir=Path(job.input_path).parent,
+    service = request.app.state.chat_service
+    directory = Path(job.input_path).parent
+    with chat_turn(service, directory, owner=identity.owner_key, mode="rag", scope_key=str(job_id), job_id=str(job_id)):
+        result = service.ask(
+            job_dir=directory,
             message=payload.message,
             slide_number=payload.slide_number,
             owner=identity.owner_key,
             job_id=str(job_id),
             model=payload.model.value if payload.model else job.options.model.value,
         )
-    except ChatBusyError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ChatLimitError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except Exception:
-        request.app.state.entitlements.release_chat_message(identity.owner_key)
-        raise
     return ChatResponse(
         answer=result.answer,
         model=result.model,
@@ -216,9 +192,6 @@ def clear_chat(request: Request, job_id: UUID):
     service = request.app.state.chat_service
     if service:
         job_dir = Path(job.input_path).parent
-        history = service.history(job_dir, owner=identity.owner_key, mode="rag", scope_key=str(job_id), job_id=str(job_id))
-        processing, _ = _processing_state(history)
-        if processing:
-            raise HTTPException(status_code=409, detail="Wait for the active AI response to finish before clearing chat.")
-        service.clear(job_dir, owner=identity.owner_key, mode="rag", scope_key=str(job_id))
+        with chat_turn(service, job_dir, owner=identity.owner_key, mode="rag", scope_key=str(job_id), job_id=str(job_id)):
+            service.clear(job_dir, owner=identity.owner_key, mode="rag", scope_key=str(job_id))
     return None

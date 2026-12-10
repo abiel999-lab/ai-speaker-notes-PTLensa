@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics_routes import router as analytics_router
 from app.api.document_routes import router as document_router
-from app.api.deck_tools import router as deck_tools_router
+from app.api.deck_tools import router as deck_tools_router, schedule_deck_tasks
 from app.api.suite_routes import (
     HANDOFF, PRICING, RELOGIN_COOKIE, UPDATE_DRAFT, host_product, legacy_product_redirect,
     new_update_draft, router as suite_router, update_draft_path,
@@ -134,7 +134,9 @@ async def lifespan(app: FastAPI):
     app.state.renderer = renderer
     app.state.generator_factory = generator_factory
     chat_history_store = DatabaseChatHistoryStore(db) if db is not None else None
-    app.state.chat_service = JobChatService(settings, history_store=chat_history_store) if settings.openai_configured else None
+    app.state.chat_service = JobChatService(
+        settings, history_store=chat_history_store, entitlements=entitlements,
+    ) if settings.openai_configured else None
     app.state.processor = JobProcessor(
         store,
         pipeline,
@@ -165,12 +167,20 @@ async def lifespan(app: FastAPI):
                         logger.exception("job_resume_failed job_id=%s", job_id)
             await asyncio.sleep(30)
 
-    recovery_task = asyncio.create_task(resume_jobs()) if isinstance(store, PostgresJobStore) else None
+    async def resume_deck_tasks() -> None:
+        while True:
+            schedule_deck_tasks(app.state)
+            await asyncio.sleep(5)
+
+    recovery_tasks = [asyncio.create_task(resume_deck_tasks())]
+    if isinstance(store, PostgresJobStore):
+        recovery_tasks.append(asyncio.create_task(resume_jobs()))
     try:
         yield
     finally:
-        if recovery_task is not None:
+        for recovery_task in recovery_tasks:
             recovery_task.cancel()
+        for recovery_task in recovery_tasks:
             with suppress(asyncio.CancelledError):
                 await recovery_task
 
