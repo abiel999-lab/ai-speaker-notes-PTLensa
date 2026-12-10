@@ -8,6 +8,7 @@ from typing import Any
 
 from app.core.config import Settings
 from app.core.database import DatabaseManager
+from app.core.topup_catalog import CURRENT_TOPUPS
 
 
 _ACTIVE_SUBSCRIPTION_STATUSES = {"active", "trialing", "past_due"}
@@ -283,31 +284,22 @@ class EntitlementService:
             effective_plan="free",
         )
 
+        prices = {
+            "topup_250": self.settings.paddle_topup_250_price_minor,
+            "topup_500": self.settings.paddle_topup_500_price_minor,
+            "topup_750": (self.settings.paddle_topup_750_price_minor
+                          or self.settings.paddle_topup_price_minor),
+        }
         topup_packs = [
             {
-                "product": "topup_250",
-                "credits": int(self.settings.topup_250_slide_credits),
-                "price_minor": int(self.settings.paddle_topup_250_price_minor),
+                "product": product,
+                "credits": credits,
+                "price_minor": prices[price_slot],
                 "currency": self.settings.paddle_pro_currency.strip().upper(),
-                "best_value": False,
-            },
-            {
-                "product": "topup_500",
-                "credits": int(self.settings.topup_500_slide_credits),
-                "price_minor": int(self.settings.paddle_topup_500_price_minor),
-                "currency": self.settings.paddle_pro_currency.strip().upper(),
-                "best_value": False,
-            },
-            {
-                "product": "topup_750",
-                "credits": int(self.settings.topup_750_slide_credits),
-                "price_minor": int(
-                    self.settings.paddle_topup_750_price_minor
-                    or self.settings.paddle_topup_price_minor
-                ),
-                "currency": self.settings.paddle_pro_currency.strip().upper(),
-                "best_value": True,
-            },
+                "best_value": product == "topup_v2_1500",
+                "checkout_available": getattr(self.settings, f"paddle_{product}_price_id").strip().startswith("pri_"),
+            }
+            for product, (credits, price_slot) in CURRENT_TOPUPS.items()
         ]
 
         return {
@@ -628,11 +620,7 @@ class EntitlementService:
                     "total": monthly,
                     "monthly_allowance": self.settings.pro_monthly_slide_credits,
                     "topup_pack_size": self.settings.topup_slide_credits,
-                    "topup_pack_sizes": [
-                        self.settings.topup_250_slide_credits,
-                        self.settings.topup_500_slide_credits,
-                        self.settings.topup_750_slide_credits,
-                    ],
+                    "topup_pack_sizes": [credits for credits, _ in CURRENT_TOPUPS.values()],
                     "period_start": None,
                     "period_end": None,
                 }
@@ -643,11 +631,7 @@ class EntitlementService:
                 "total": 0,
                 "monthly_allowance": 0,
                 "topup_pack_size": self.settings.topup_slide_credits,
-                    "topup_pack_sizes": [
-                        self.settings.topup_250_slide_credits,
-                        self.settings.topup_500_slide_credits,
-                        self.settings.topup_750_slide_credits,
-                    ],
+                    "topup_pack_sizes": [credits for credits, _ in CURRENT_TOPUPS.values()],
                 "period_start": None,
                 "period_end": None,
             }
@@ -676,11 +660,7 @@ class EntitlementService:
             "stored_topup": topup,
             "monthly_allowance": allowance if active else 0,
             "topup_pack_size": self.settings.topup_slide_credits,
-                    "topup_pack_sizes": [
-                        self.settings.topup_250_slide_credits,
-                        self.settings.topup_500_slide_credits,
-                        self.settings.topup_750_slide_credits,
-                    ],
+                    "topup_pack_sizes": [credits for credits, _ in CURRENT_TOPUPS.values()],
             "period_start": wallet.get("period_start"),
             "period_end": wallet.get("period_end"),
         }

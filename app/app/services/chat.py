@@ -171,7 +171,7 @@ class JobChatService:
             raise RuntimeError("OpenAI is not configured for Chat AI.")
 
         selected_model = model or "gpt-6-luna"
-        allowed_models = {"gpt-6-luna", "gpt-5.6-luna"}
+        allowed_models = {"gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6.2-sol"}
 
         if selected_model not in allowed_models:
             raise RuntimeError(
@@ -323,10 +323,14 @@ class JobChatService:
             referenced_slides=referenced_slides,
         )
 
-    def ask_general(self, *, chat_dir: Path, message: str, owner: str | None = None) -> ChatResult:
+    def ask_general(
+        self, *, chat_dir: Path, message: str, owner: str | None = None,
+        model: str | None = None,
+    ) -> ChatResult:
         """Bounded general-purpose chat used when no presentation is selected."""
         if self.client is None:
             raise RuntimeError("OpenAI is not configured for Chat AI.")
+        selected_model = model or self.settings.openai_chat_model
         message = message.strip()
         if not message:
             raise ChatLimitError("Message cannot be empty.")
@@ -375,7 +379,7 @@ class JobChatService:
                     "content": "",
                     "referenced_slides": [],
                     "turn": turn,
-                    "model": self.settings.openai_chat_model,
+                    "model": selected_model,
                     "mode": "general",
                     "status": "processing",
                     "request_id": request_id,
@@ -387,7 +391,7 @@ class JobChatService:
 
         try:
             response = self.client.responses.create(
-                model=self.settings.openai_chat_model,
+                model=selected_model,
                 instructions=(
                     "You are the general Chat AI companion inside AI Speaker Notes. No PowerPoint presentation is "
                     "currently selected, so you have no slide, speaker-note, or job-file context. Answer normal user "
@@ -416,7 +420,7 @@ class JobChatService:
                 status="failed",
                 content="AI could not complete this answer. Please try again.",
                 referenced_slides=[],
-                model=self.settings.openai_chat_model,
+                model=selected_model,
             )
             if isinstance(exc, RuntimeError):
                 raise
@@ -432,11 +436,11 @@ class JobChatService:
             status="completed",
             content=answer,
             referenced_slides=[],
-            model=self.settings.openai_chat_model,
+            model=selected_model,
         )
         return ChatResult(
             answer=answer,
-            model=self.settings.openai_chat_model,
+            model=selected_model,
             turn=turn,
             referenced_slides=[],
         )

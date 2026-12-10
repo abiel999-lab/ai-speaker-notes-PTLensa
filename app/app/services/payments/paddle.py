@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.core.topup_catalog import CURRENT_TOPUPS
 
 
 class PaddleError(RuntimeError):
@@ -181,7 +182,7 @@ class PaddlePaymentClient:
     ) -> dict[str, Any]:
         del owner, email, display_name, username, existing_customer_id
 
-        if product not in {"topup_250", "topup_500", "topup_750"}:
+        if product not in CURRENT_TOPUPS:
             raise PaddleError(
                 "Unsupported NotePreso top-up pack.",
                 status_code=400,
@@ -193,7 +194,7 @@ class PaddlePaymentClient:
                 status_code=503,
             )
 
-        if int(credits) <= 0:
+        if int(credits) != CURRENT_TOPUPS[product][0]:
             raise PaddleError(
                 "Invalid NotePreso top-up credit amount.",
                 status_code=500,

@@ -26,7 +26,7 @@ export async function aiPlan(doc, options) {
         return { ...locked, warning: "AI is not configured. The original text was arranged by the layout engine." };
     // No caller, cached project, environment variable, or UI override can select another provider model.
     const model = options.model || "gpt-6-luna";
-    if(!["gpt-6-luna","gpt-6.1-terra"].includes(model))throw Error("MODEL_NOT_ALLOWED");
+    if(!["gpt-6-luna","gpt-6.1-terra","gpt-6.2-sol"].includes(model))throw Error("MODEL_NOT_ALLOWED");
     const slides = locked.slides.map((slide, index) => ({
         index,
         currentLayout: slide.layout,

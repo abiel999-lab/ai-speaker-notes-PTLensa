@@ -426,7 +426,7 @@ function renderAccountPlan(plan){
       ? `${welcomeCredits.toLocaleString()} welcome AI Credits remaining · Text only`
       : creditActive
         ? `${monthlyCredits.toLocaleString()} monthly AI Credits remaining`
-        : 'Luna uses 1 credit per slide. Terra uses 3 and requires an active Pro subscription.';
+        : 'Luna uses 1 credit per slide. Terra uses 3 and Sol uses 6. Both require Pro.';
   }
 
   const creditBar=document.querySelector('#plan-credits-bar');
@@ -472,7 +472,7 @@ function renderAccountPlan(plan){
     if(unit) unit.textContent=freePreview?'remaining this week':creditActive?'available':'stored';
     if(subline) subline.textContent=freePreview
       ? `Up to ${plan.limits?.preview_slides||5} slides per preview. Upgrade to Pro for full decks.`
-      : creditActive?'Shared by Presentation and Speaker Notes. Luna uses 1 credit per slide. Terra uses 3.'
+      : creditActive?'Shared by Presentation and Speaker Notes. Luna uses 1 credit per slide. Terra uses 3 and Sol uses 6.'
       :'Stored credits require an active Pro subscription.';
   }
 
@@ -714,8 +714,8 @@ document.addEventListener('DOMContentLoaded',async()=>{
   }
 });
 
-Object.assign(translations.en,{model6Recommended:'GPT-6 Luna · 1 credit per slide',modelTerra:'GPT-6.1 Terra · 3 credits per slide',modelHelp:'Luna uses 1 credit per slide. Terra uses 3 credits per slide and requires Pro. Credits are shared with Presentation.'});
-Object.assign(translations.id,{model6Recommended:'GPT-6 Luna · 1 credit per slide',modelTerra:'GPT-6.1 Terra · 3 credits per slide',modelHelp:'Luna uses 1 credit per slide. Terra uses 3 credits per slide and requires Pro. Credits are shared with Presentation.'});
+Object.assign(translations.en,{model6Recommended:'GPT-6 Luna · 1 credit per slide',modelTerra:'GPT-6.1 Terra · 3 credits per slide',modelHelp:'Luna uses 1 credit per slide. Terra uses 3 credits and Sol uses 6 per slide. Both require Pro. Credits are shared with Presentation.'});
+Object.assign(translations.id,{model6Recommended:'GPT-6 Luna · 1 credit per slide',modelTerra:'GPT-6.1 Terra · 3 credits per slide',modelHelp:'Luna uses 1 credit per slide. Terra uses 3 credits and Sol uses 6 per slide. Both require Pro. Credits are shared with Presentation.'});
 
 ;(()=>{
 function polishNav(){

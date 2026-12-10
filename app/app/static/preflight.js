@@ -45,7 +45,7 @@
     return {mode,count,credits:'—',blocked:true,message:'This model and balance could not be confirmed.'};
    }
    const balance = processing.creditStatus(credits, data.credits_available);
-   if (data.plan === 'free' && model === 'gpt-6.1-terra') return {mode, count, credits, blocked:true, message:'Terra requires Pro. Choose Luna for a free preview.'};
+   if (data.plan === 'free' && ['gpt-6.1-terra', 'gpt-6.2-sol'].includes(model)) return {mode, count, credits, blocked:true, message:'Terra and Sol require Pro. Choose Luna for a free preview.'};
    if (data.plan === 'free' && data.weekly_remaining === 0) return {mode, count, credits, blocked:true, message:'Your weekly free previews have been used.', upgrade:true};
    return {mode, count, credits, ...balance, topup:data.plan === 'pro' && balance.blocked};
   }

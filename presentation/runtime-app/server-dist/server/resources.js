@@ -18,7 +18,7 @@ export function registerWorkspaceRoutes(app,repo,cfg,auth){
  // Workspace preparation is user authenticated. Full Copy runs locally and
  // AI preparation still uses the account's existing usage checks.
  app.post('/api/workspace/draft',{preHandler:auth,config:{rateLimit:false}},async(req,reply)=>{
- const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(reasoningEfforts).default('xhigh'),sections:z.number().int().min(3).max(30),exactSlideCount:z.number().int().min(1).max(40).optional(),acceptedSource:z.string().max(60000).optional(),typography:fullCopySettingsSchema.optional()}).strict().parse(req.body);
+ const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra','gpt-6.2-sol']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(reasoningEfforts).default('xhigh'),sections:z.number().int().min(3).max(30),exactSlideCount:z.number().int().min(1).max(40).optional(),acceptedSource:z.string().max(60000).optional(),typography:fullCopySettingsSchema.optional()}).strict().parse(req.body);
  if(body.workspace.policy!=='draft')return reply.code(400).send({error:'CONTENT_POLICY_INVALID'});if(!body.workspace.brief.trim()&&!body.acceptedSource?.trim()&&body.workspace.kind!=='document')return reply.code(400).send({error:'BRIEF_REQUIRED'});
  if(isFullCopy(body.workspace)){
   if(body.exactSlideCount)return reply.code(422).send({error:'DOCUMENT_EXACT_COUNT_REQUIRES_SUMMARY'});

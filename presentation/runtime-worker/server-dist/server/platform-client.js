@@ -1,7 +1,7 @@
 /** Service-to-service only. Canonical identity comes from a verified OIDC callback. */
 import fs from'node:fs';import{createHash,createHmac}from'node:crypto';
 const FILE='/app/.notepreso-platform-v2.json';
-export const CUSTOMER_MODELS=Object.freeze({'gpt-6-luna':1,'gpt-6.1-terra':3});
+export const CUSTOMER_MODELS=Object.freeze({'gpt-6-luna':1,'gpt-6.1-terra':3,'gpt-6.2-sol':6});
 export function customerModel(model){const m=model??'gpt-6-luna';if(!Object.hasOwn(CUSTOMER_MODELS,m))throw Error('MODEL_NOT_ALLOWED');return m;}
 export function platformIdentity(user,cfg){
  const issuer=user?.platformIdentity?.issuer,subject=user?.platformIdentity?.subject;

@@ -21,6 +21,7 @@ AUTH_COOKIE_OPTIONS={'path':'/','secure':True,'httponly':True,'samesite':'lax'}
 SESSIONS=SessionManager(CONFIG['session_secret'],max_age_seconds=30*86400)
 LOGIN=SessionManager(hashlib.sha256((CONFIG['session_secret']+':login-state-v1').encode()).hexdigest(),max_age_seconds=600)
 LANGUAGES=['auto', 'Indonesian', 'English', 'Arabic', 'Bengali', 'Bulgarian', 'Burmese', 'Catalan', 'Chinese', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Croatian', 'Czech', 'Danish', 'Dutch', 'Estonian', 'Filipino', 'Finnish', 'French', 'German', 'Greek', 'Gujarati', 'Hebrew', 'Hindi', 'Hungarian', 'Icelandic', 'Italian', 'Japanese', 'Javanese', 'Kannada', 'Khmer', 'Korean', 'Lao', 'Latvian', 'Lithuanian', 'Malay', 'Malayalam', 'Marathi', 'Nepali', 'Norwegian', 'Persian', 'Polish', 'Portuguese', 'Portuguese (Brazil)', 'Portuguese (Portugal)', 'Punjabi', 'Romanian', 'Russian', 'Serbian', 'Sinhala', 'Slovak', 'Slovenian', 'Spanish', 'Sundanese', 'Swahili', 'Swedish', 'Tamil', 'Telugu', 'Thai', 'Turkish', 'Ukrainian', 'Urdu', 'Uzbek', 'Vietnamese', 'Welsh']
+MODEL_RATES = {'gpt-6-luna': 1, 'gpt-6.1-terra': 3, 'gpt-6.2-sol': 6}
 LOCK=threading.RLock();ACTIVE=set();UPLOADING=set();POOL=ThreadPoolExecutor(max_workers=1)
 PREFLIGHT_SLOT=threading.BoundedSemaphore(1)
 
@@ -76,17 +77,20 @@ def alert_failure(d, code, error=None, diagnostic=None):
 
 def worker(job):
  p=job_path(job);d=read(p)
+ model=d.get('model') or 'gpt-6-luna'
+ rate=MODEL_RATES[model]
+ provider_model=d.get('model') or CONFIG['model']
  try:
   # Replay the same operation on uncertain network responses: no duplicate charge.
   if d['phase']=='reserving':
-   receipt=billing('reserve',d['owner'],operationId=d['operation'],model='gpt-6-luna',maxSlides=d['slides'],sourceHash=d['source_hash'],expectedPlan='pro',maxCredits=d['slides'])
+   receipt=billing('reserve',d['owner'],operationId=d['operation'],model=model,maxSlides=d['slides'],sourceHash=d['source_hash'],expectedPlan='pro',maxCredits=d['slides']*rate)
    if receipt['state']=='committed':d['phase']='settling'
    else:d['phase']='translating'
    d['status']='processing';save(p,d)
   if d['phase']=='translating':
    try:
     def progress(done,total):d.update(completed_segments=done,total_segments=total);save(p,d)
-    translate_file(p/'input.pptx',p/'translated.pptx',OpenAITranslator(CONFIG['model'],api_key=CONFIG['openai_key']),source_language=d['source'],target_language=d['target'],fit=d['fit'],checkpoint=p/'checkpoint.json',progress=progress)
+    translate_file(p/'input.pptx',p/'translated.pptx',OpenAITranslator(provider_model,api_key=CONFIG['openai_key']),source_language=d['source'],target_language=d['target'],fit=d['fit'],checkpoint=p/'checkpoint.json',progress=progress)
     d.update(phase='settling',error_code=None);save(p,d)
    except Exception as error:
     transient=type(error).__name__ in {'APIConnectionError','APITimeoutError','RateLimitError','InternalServerError'} or getattr(error,'status_code',0) in {408,409,429,500,502,503,504}
@@ -97,7 +101,7 @@ def worker(job):
     d['error_code']='TRANSLATION_VALIDATION_FAILED' if isinstance(error,TranslationError) else 'PROVIDER_UNAVAILABLE' if transient else 'PROCESSING_FAILED'
     print(json.dumps({'event':'translation_failure','code':d['error_code'],'jobId':job}),flush=True)
     try:
-     recovery=recover_translation(p/'input.pptx',p/'translation-recovery.pptx',p/'checkpoint.json',d['source'],d['target'],CONFIG['model'])
+     recovery=recover_translation(p/'input.pptx',p/'translation-recovery.pptx',p/'checkpoint.json',d['source'],d['target'],provider_model)
      d['recovery']={key:recovery[key] for key in ('status','translated_segments','untranslated_segments')}
     except Exception:
      print(json.dumps({'event':'translation_recovery_failed','code':'RECOVERY_COPY_FAILED','jobId':job}),flush=True)
@@ -107,8 +111,8 @@ def worker(job):
     d['phase']='refunding';save(p,d)
   if d['phase']=='settling':
    receipt=billing('settle',d['owner'],operationId=d['operation'],actualSlides=d['slides'])
-   assert receipt['state']=='committed' and receipt['chargedCredits']==d['slides']
-   d.update(phase='done',status='completed',message='Translation ready. Review layout in PowerPoint before use.',charged_credits=d['slides']);save(p,d)
+   assert receipt['state']=='committed' and receipt['chargedCredits']==d['slides']*rate
+   d.update(phase='done',status='completed',message='Translation ready. Review layout in PowerPoint before use.',charged_credits=d['slides']*rate);save(p,d)
   elif d['phase']=='refunding':
    receipt=billing('refund',d['owner'],operationId=d['operation']);assert receipt['state']=='refunded'
    recovered=bool(d.get('recovery'))
@@ -188,7 +192,7 @@ async def guard(request,call_next):
   if renewed:response.set_cookie(COOKIE,renewed,max_age=30*86400,secure=True,httponly=True,samesite='lax',path='/')
  return response
 @app.get('/api/health')
-def health():return {'status':'ok','service':'translation','billing':'shared-credits','credits_per_slide':1}
+def health():return {'status':'ok','service':'translation','billing':'shared-credits','credits_per_slide':1,'models':MODEL_RATES}
 @app.get('/')
 def home(request:Request):
  who=request.state.identity
@@ -282,15 +286,16 @@ def inspect_upload(upload, target, suffix):
  if not 1<=slides<=5000:raise HTTPException(400,'Use a file with 1 to 5,000 slides within the upload limit')
  return slides,hashlib.sha256(data).hexdigest()
 
-def require_credit_balance(request, slides):
+def require_credit_balance(request, credits):
  balance=request.state.credit_balance
- if balance<slides:
-  raise HTTPException(402,{'code':'slide_credits_insufficient','required_credits':slides,
-   'available_credits':balance,'shortfall_credits':slides-balance,
-   'message':f'Translation needs {slides} AI Credits, but only {balance} are available.'})
+ if balance<credits:
+  raise HTTPException(402,{'code':'slide_credits_insufficient','required_credits':credits,
+   'available_credits':balance,'shortfall_credits':credits-balance,
+   'message':f'Translation needs {credits} AI Credits, but only {balance} are available.'})
 
 @app.post('/api/jobs/preflight')
-async def preflight(request:Request,filename:str,allow_legacy:bool=False):
+async def preflight(request:Request,filename:str,allow_legacy:bool=False,model:str='gpt-6-luna'):
+ if model not in MODEL_RATES:raise HTTPException(422,'Choose a supported AI model')
  suffix=upload_suffix(filename,allow_legacy)
  if not PREFLIGHT_SLOT.acquire(blocking=False):
   raise HTTPException(429,'File checks are busy. Try again shortly.')
@@ -300,19 +305,20 @@ async def preflight(request:Request,filename:str,allow_legacy:bool=False):
    upload=folder/('original'+suffix)
    await store_upload(request,upload)
    slides,_=await asyncio.to_thread(inspect_upload,upload,folder/'input.pptx',suffix)
-  return {'slides':slides,'required_credits':slides,'available_credits':request.state.credit_balance}
+  return {'slides':slides,'required_credits':slides*MODEL_RATES[model],'available_credits':request.state.credit_balance}
  except (TranslationError,KeyError,subprocess.TimeoutExpired):
   raise HTTPException(400,'This PowerPoint could not be checked. Try a new macro-free PPTX copy.') from None
  finally:
   PREFLIGHT_SLOT.release()
 
 @app.post('/api/jobs')
-async def create(request:Request,filename:str,job_id:str,source:str='auto',target:str='Indonesian',fit:str='review',allow_legacy:bool=False):
+async def create(request:Request,filename:str,job_id:str,source:str='auto',target:str='Indonesian',fit:str='review',allow_legacy:bool=False,model:str='gpt-6-luna'):
+ if model not in MODEL_RATES:raise HTTPException(422,'Choose a supported AI model')
  owner=request.state.identity.subject;p=job_path(job_id)
  if source not in LANGUAGES or target not in LANGUAGES[1:] or fit not in {'review','shrink'}:raise HTTPException(400,'Choose valid language and fit options')
  if (p/'job.json').exists():
   existing=read(owned(job_id,owner))
-  if (source,target,fit)!=(existing['source'],existing['target'],existing['fit']):raise HTTPException(409,'Job settings differ; create a new job')
+  if (source,target,fit,model)!=(existing['source'],existing['target'],existing['fit'],existing.get('model','gpt-6-luna')):raise HTTPException(409,'Job settings differ; create a new job')
   return {'id':job_id}
  suffix=upload_suffix(filename,allow_legacy)
  with LOCK:
@@ -324,8 +330,8 @@ async def create(request:Request,filename:str,job_id:str,source:str='auto',targe
   upload=p/('original'+suffix)
   await store_upload(request,upload)
   slides,source_hash=await asyncio.to_thread(inspect_upload,upload,p/'input.pptx',suffix)
-  require_credit_balance(request,slides)
-  d={'id':job_id,'owner':owner,'filename':Path(filename).name[:150],'source':source,'target':target,'fit':fit,'source_hash':source_hash,'slides':slides,'operation':str(uuid4()),'phase':'reserving','status':'queued','created_at':int(time.time()),'message':'Reserving shared credits: 1 per slide.'};save(p,d);enqueue(job_id);return {'id':job_id}
+  require_credit_balance(request,slides*MODEL_RATES[model])
+  d={'id':job_id,'owner':owner,'filename':Path(filename).name[:150],'source':source,'target':target,'fit':fit,'model':model,'source_hash':source_hash,'slides':slides,'operation':str(uuid4()),'phase':'reserving','status':'queued','created_at':int(time.time()),'message':f'Reserving shared credits: {MODEL_RATES[model]} per slide.'};save(p,d);enqueue(job_id);return {'id':job_id}
  except (TranslationError,KeyError,subprocess.TimeoutExpired):
   print(json.dumps({'event':'translation_upload_failed','code':'POWERPOINT_INVALID','jobId':job_id}),flush=True)
   raise HTTPException(400,'The PowerPoint file could not be safely read. If it opens in PowerPoint, save a new macro-free PPTX and retry.') from None

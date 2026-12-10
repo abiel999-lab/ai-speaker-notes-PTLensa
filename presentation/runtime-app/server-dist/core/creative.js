@@ -431,7 +431,7 @@ export async function createCreativeScene(doc, prompt, options) {
     requireAll(schema);
     // Fixed model policy: legacy quality settings cannot select a different model.
     const model = options.model || "gpt-6-luna";
-    if (!["gpt-6-luna","gpt-6.1-terra"].includes(model)) throw new Error("MODEL_NOT_ALLOWED");
+    if (!["gpt-6-luna","gpt-6.1-terra","gpt-6.2-sol"].includes(model)) throw new Error("MODEL_NOT_ALLOWED");
     let input = 0, output = 0;
     const fallback = (reason) => {
         const rescued = preflightRescue;

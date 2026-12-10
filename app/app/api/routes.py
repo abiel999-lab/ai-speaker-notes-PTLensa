@@ -383,9 +383,9 @@ async def create_job(
     plan_snapshot = request.app.state.entitlements.account_snapshot(identity.owner_key)
     plan_code = str(plan_snapshot.get("plan") or "free")
 
-    if plan_code == "free" and model == OpenAIModel.gpt_6_1_terra:
+    if plan_code == "free" and model in (OpenAIModel.gpt_6_1_terra, OpenAIModel.gpt_6_2_sol):
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=402, detail="Terra requires an active Pro account")
+        raise HTTPException(status_code=402, detail="Terra and Sol require an active Pro account")
 
     preview_slide_limit = None
     credit_required = 0
@@ -1079,7 +1079,8 @@ async def presentation_preflight(request: Request, file: UploadFile = File(...))
                       preview_slide_limit=int(snapshot.get("limits", {}).get("preview_slides") or settings.free_preview_slide_limit),
                       credits_available=int(snapshot.get("credits", {}).get("total") or 0),
                       credits_per_slide={"gpt-6-luna": credits_for_slides(OpenAIModel.gpt_6_luna, 1),
-                                         "gpt-6.1-terra": credits_for_slides(OpenAIModel.gpt_6_1_terra, 1)},
+                                         "gpt-6.1-terra": credits_for_slides(OpenAIModel.gpt_6_1_terra, 1),
+                                         "gpt-6.2-sol": credits_for_slides(OpenAIModel.gpt_6_2_sol, 1)},
                       weekly_remaining=snapshot.get("remaining", {}).get("presentations"))
         return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
     finally:

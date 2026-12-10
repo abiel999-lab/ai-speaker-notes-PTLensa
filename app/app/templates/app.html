@@ -133,6 +133,7 @@
             <select id="model" name="model">
               <option value="gpt-6-luna" selected data-i18n="model6Recommended">GPT-6 Luna · 1 credit per slide</option>
               <option value="gpt-6.1-terra" data-i18n="modelTerra">GPT-6.1 Terra · 3 credits per slide</option>
+              <option value="gpt-6.2-sol">GPT-6.2 Sol · 6 credits per slide</option>
             </select>
             <span class="help" data-i18n="modelHelp">Choose a model for this job. Pro credits are shared across NotePreso apps</span>
           </label>
@@ -171,7 +172,7 @@
           <div class="qa-options">
             <label><span>Audience</span><select id="qa-audience"><option value="general">General audience</option><option value="technical">Technical team</option><option value="executive">Executives</option><option value="classroom">Classroom or academic</option></select></label>
             <label><span>Questions</span><select id="qa-count"><option value="3">3 · Quick practice</option><option value="5" selected>5 · Standard</option><option value="8">8 · In depth</option></select></label>
-            <label><span>AI model</span><select id="qa-model"><option value="gpt-6-luna" selected>GPT-6 Luna</option><option value="gpt-6.1-terra">GPT-6.1 Terra</option></select></label>
+            <label><span>AI model</span><select id="qa-model"><option value="gpt-6-luna" selected>GPT-6 Luna</option><option value="gpt-6.1-terra">GPT-6.1 Terra</option><option value="gpt-6.2-sol">GPT-6.2 Sol</option></select></label>
             <label><span>Answer language</span><select id="qa-language"><option value="" selected>Follow deck language</option>{% include "speaker_note_languages.html" %}</select></label>
             <label class="qa-focus"><span>Focus <small>Optional</small></span><input id="qa-focus" type="text" maxlength="240" placeholder="e.g. assumptions behind the forecast"></label>
           </div>
@@ -218,9 +219,9 @@
 
 <footer class="footer"><div class="footer-inner"><span>NotePreso &middot; <span data-i18n="humanReviewRequired">Human review required</span></span><span><a href="/how-to" data-i18n="howTo">Guide</a> &middot; <a href="/legal">Terms & Privacy</a> &middot; <a href="/support#refund">Refund</a></span></div></footer>
 <script src="/static/upload-progress.js?v=connection-recovery-1" defer></script>
-<script src="/static/deck-jobs.js?v=auto-credit-2" defer></script><script src="/static/preflight.js?v=auto-credit-2" defer></script>
+<script src="/static/deck-jobs.js?v=auto-credit-2" defer></script><script src="/static/preflight.js?v=pricing-sol-1" defer></script>
 <script src="/static/notes-preview.js?v=1" defer></script>
-<script src="/static/customer-dialog.js?v=1" defer></script><script src="/static/preview-reset.js?v=1" defer></script><script src="/static/common.js?v=request-recovery-3" defer></script><script src="/static/preview-limit.js?v=local-reset-1" defer></script>
+<script src="/static/customer-dialog.js?v=1" defer></script><script src="/static/preview-reset.js?v=1" defer></script><script src="/static/common.js?v=pricing-sol-1" defer></script><script src="/static/preview-limit.js?v=local-reset-1" defer></script>
 <script src="/static/customer-status.js?v=audit-closeout-1" defer></script>
 <script src="/static/app.js?v=auto-credit-2" defer></script>
 <script src="/static/deck-handoff.js?v=1" defer></script>
@@ -229,6 +230,6 @@
 <script src="/static/languages.js?v=1901" defer></script>
 <script src="/static/generation-summary.js?v=phase01a-1" defer></script>
 <script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
-<script src="/static/start-workflow.js?v=settings-2" defer></script><script src="/static/nora-support.js?v=2" defer></script>
+<script src="/static/start-workflow.js?v=pricing-sol-1" defer></script><script src="/static/nora-support.js?v=2" defer></script>
 </body></html>
 

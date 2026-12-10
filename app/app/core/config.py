@@ -81,9 +81,9 @@ class Settings(BaseSettings):
 
     # Customer-facing AI Slide Credits.
     # 1 generated target slide = 1 credit.
-    pro_monthly_slide_credits: int = Field(default=1000, ge=1, le=10_000_000)
+    pro_monthly_slide_credits: int = Field(default=2000, ge=1, le=10_000_000)
     # Legacy/default pack retained for account UI compatibility.
-    topup_slide_credits: int = Field(default=750, ge=1, le=10_000_000)
+    topup_slide_credits: int = Field(default=1500, ge=1, le=10_000_000)
 
     # Available one-time AI Slide Credit packs.
     topup_250_slide_credits: int = Field(default=250, ge=1, le=10_000_000)
@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     paddle_topup_price_minor: int = Field(default=0, ge=0, le=1_000_000_000)
 
     # Multi-pack Paddle one-time prices.
+    paddle_topup_v2_500_price_id: str = ""
+    paddle_topup_v2_1000_price_id: str = ""
+    paddle_topup_v2_1500_price_id: str = ""
+
     paddle_topup_250_price_id: str = ""
     paddle_topup_250_price_minor: int = Field(default=400, ge=0, le=1_000_000_000)
 
@@ -377,6 +381,7 @@ class Settings(BaseSettings):
         # a multi-request presentation job.
         pricing = {
             "gpt-6-luna": (0.10, 0.01, 0.50),
+            "gpt-6.2-sol": (2.00, 0.10, 10.00),
             "gpt-5.6-luna": (0.20, 0.02, 1.20),
         }
 

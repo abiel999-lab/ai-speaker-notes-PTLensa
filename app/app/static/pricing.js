@@ -77,16 +77,16 @@
     const providerList=document.querySelector('#provider-list');
     if(providerList){providerList.hidden=pro;providerList.classList.toggle('single-provider',providerButtons.length===1);if(providerButtons.length===1&&!providerList.querySelector('.provider-explanation')){const note=document.createElement('p');note.className='provider-explanation';note.textContent='Secure checkout with Paddle.';providerList.append(note);}}
     document.querySelector('#manage-current-plan').hidden=!pro;
-    document.querySelector('#plan-action-note').textContent=pro?'Pro is active. Your subscription is shared across both apps.':state.authenticated&&!pricingPlan?'Unable to confirm your plan. Refresh to try again.':'';
+    document.querySelector('#plan-action-note').textContent=pro?'Pro is active. Your subscription is shared across NotePreso apps.':state.authenticated&&!pricingPlan?'Unable to confirm your plan. Refresh to try again.':'';
     const freeLink=document.querySelector('.free-card .price-secondary');
     if(state.authenticated&&freeLink){freeLink.href='/app';freeLink.textContent='Open workspace →';}
     topupButtons.forEach(b=>{
-      const amount=b.dataset.topupProduct.split('_')[1];
+      const amount=Number(b.dataset.topupCredits).toLocaleString('en-US');
       b.disabled=Boolean(topupUnavailable.get(b))||(state.authenticated&&!pro);
-      b.textContent=pro?'Buy '+amount+' AI Credits →':state.authenticated?'Requires active Pro':'Sign in to buy '+amount+' AI Credits →';
+      b.textContent=b.dataset.topupAvailable==='false'?'Temporarily unavailable':pro?'Buy '+amount+' AI Credits →':state.authenticated?'Requires active Pro':'Sign in to buy '+amount+' AI Credits →';
       let note=b.parentElement.querySelector('.topup-requirement');
       if(!note){note=document.createElement('p');note.className='topup-requirement';b.after(note);}
-      note.textContent=pro?'One-time purchase. Added to your shared AI Credits balance.':state.authenticated?'Credit top-ups require an active Pro subscription.':'An active Pro subscription is required for credit top-ups.';
+      note.textContent=b.dataset.topupAvailable==='false'?'This credit pack is not available yet.':pro?'One-time purchase. Added to your shared AI Credits balance.':state.authenticated?'Credit top-ups require an active Pro subscription.':'An active Pro subscription is required for credit top-ups.';
     });
     if (pricingPlan?.plan === 'free') window.NotePresoReset?.render(pricingPlan.presentation_period_end);
     return state;
@@ -453,7 +453,7 @@
 
   async function resumeCheckoutAfterLogin(){
     const product=sessionStorage.getItem('notepreso.checkoutIntent');
-    if(!product || !['pro','topup_250','topup_500','topup_750'].includes(product)) return;
+    if(!product || !['pro','topup_v2_500','topup_v2_1000','topup_v2_1500'].includes(product)) return;
     const state=await authState();
     if(!state?.authenticated) return;
     const preferred=sessionStorage.getItem('notepreso.checkoutProvider');

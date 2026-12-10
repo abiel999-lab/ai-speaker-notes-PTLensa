@@ -67,7 +67,7 @@
     <section class="pricing-hero">
       <span class="section-kicker">PRICING</span>
       <h1>Start free. Go Pro when <br><span>the deck matters.</span></h1>
-      <p>Start with Speaker Notes previews. Pro brings together presentation creation, translation, and PowerPoint editing under one NotePreso subscription.</p>
+      <p>Try Speaker Notes for free. With Pro, create, translate, refine, and rehearse a complete PowerPoint with one account.</p>
       <div id="billing-notice" class="billing-notice hidden" aria-live="polite"></div>
     </section>
 
@@ -98,15 +98,17 @@
           <strong>$10</strong><span>USD / month</span>
         </div>
 
-        <small class="price-tax-note">Tax may apply. Final total at checkout.</small><p>Create presentations and prepare speaker notes with one shared credit allowance.</p>
+        <small class="price-tax-note">Tax may apply. Final total at checkout.</small><p>Prepare your full deck, from speaker notes to Q&A, with one AI Credit balance across NotePreso.</p>
 
         <ul>
-          <li><span>✓</span> Full Speaker Notes, Presentation Generator, Journal to PPT and Translator</li><li><span>✓</span> {{ pricing.pro_monthly_slide_credits }} AI Credits each billing cycle</li>
-          <li><span>✓</span> Luna: 1 credit per slide · Terra: 3 credits per slide</li>
+          <li><span>✓</span> Generate Speaker Notes for full decks and rehearse with Q&amp;A Prep</li>
+          <li><span>✓</span> Create presentations from prompts, documents, or research journals</li>
+          <li><span>✓</span> Translate, update, and improve existing PowerPoint files</li>
+          <li><span>✓</span> {{ pricing.pro_monthly_slide_credits }} shared AI Credits each billing cycle</li>
+          <li><span>✓</span> AI Credits per slide · Luna 1 · Terra 3 · Sol 6</li>
           <li><span>✓</span> Monthly credits reset each billing cycle and do not roll over</li>
           <li><span>✓</span> Text + Vision analysis {% if pricing.pro_vision_enabled %}included{% else %}subject to server availability{% endif %}</li>
           <li><span>✓</span> Continue a free preview without uploading the PowerPoint again</li>
-          <li><span>✓</span> Q&amp;A Prep, Deck Update, and PPT Fixer</li>
           <li><span>✓</span> Chat is included and does not use AI Credits.</li>{% if pricing.pro_chat_messages > 0 %}<li><span>✓</span> {{ pricing.pro_chat_messages }} chat messages per usage period</li>{% endif %}
         </ul>
 
@@ -192,7 +194,9 @@
             class="price-secondary topup-checkout"
             type="button"
             data-topup-product="{{ pack.product }}"
-            {% if not pricing.checkout_enabled and not (sandbox_restricted and not authenticated) %}disabled{% endif %}
+            data-topup-credits="{{ pack.credits }}"
+            data-topup-available="{{ 'true' if pack.checkout_available else 'false' }}"
+            {% if not pack.checkout_available or (not pricing.checkout_enabled and not (sandbox_restricted and not authenticated)) %}disabled{% endif %}
           >
             {% if sandbox_restricted and not authenticated %}Log in to buy {{ pack.credits }} credits{% else %}Buy {{ pack.credits }} credits{% endif %} <span>→</span>
           </button>
@@ -242,7 +246,7 @@
     </div>
   </div>
 
-  <script src="/static/customer-dialog.js?v=1" defer></script><script src="/static/preview-reset.js?v=1" defer></script><script src="/static/deck-jobs.js?v=credit-gate-1" defer></script><script src="/static/pricing.js?v=credit-gate-1" defer></script>
+  <script src="/static/customer-dialog.js?v=1" defer></script><script src="/static/preview-reset.js?v=1" defer></script><script src="/static/deck-jobs.js?v=credit-gate-1" defer></script><script src="/static/pricing.js?v=pricing-sol-1" defer></script>
   <script src="/static/pricing-nav.js?v=home-nav-1" defer></script>
 <script src="/static/site-chrome.js?v=workspace-docs-20261119" defer></script>
 <script src="/static/nora-support.js?v=1" defer></script>

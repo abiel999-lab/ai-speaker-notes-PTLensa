@@ -1,5 +1,7 @@
 """Customer credit units, distinct from provider API token counts."""
-RATES={'gpt-6-luna':1,'gpt-6.1-terra':3,'gpt-5.6-luna':1}
+CUSTOMER_RATES = {"gpt-6-luna": 1, "gpt-6.1-terra": 3, "gpt-6.2-sol": 6}
+PRO_MODELS = frozenset({"gpt-6.1-terra", "gpt-6.2-sol"})
+RATES = {**CUSTOMER_RATES, "gpt-5.6-luna": 1}
 def credits_for_slides(model,slides):
  key=getattr(model,'value',model)
  if key not in RATES or type(slides)is not int or not 0<=slides<=10000:raise ValueError('INVALID_MODEL_OR_SLIDE_COUNT')

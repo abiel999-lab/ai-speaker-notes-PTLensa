@@ -46,7 +46,7 @@ GUIDES = {
             ("Update PowerPoint", [
                 "Choose Update a PowerPoint beside Start from scratch. You can also open it from a completed export.",
                 "Choose a PPTX up to 50 MB and describe the new slides. You can attach up to five references totaling 50 MB and choose the output language.",
-                "Luna uses 1 AI Credit and Terra uses 3 AI Credits per added slide. You can let the model request illustrations for new slides.",
+                "Luna, Terra, and Sol use 1, 3, and 6 AI Credits per added slide, respectively. You can let the model request illustrations for new slides.",
                 "Use Review changes to preview the new slides, then download the full editable PPTX. Find processing, failed, and ready jobs under Recent PowerPoint updates in Projects.",
             ]),
         ],
@@ -71,7 +71,7 @@ GUIDES = {
         "sections": [
             ("Improve your slides with AI", [
                 "Upload a PPTX. Enter a slide range or leave it blank to improve the whole deck. Use Additional instruction to ask for clearer wording, specific title formatting, or tables for existing comparisons.",
-                "Luna uses 1 AI Credit per selected slide and Terra uses 3. The AI preserves the slide template and works inside existing layouts.",
+                "Luna, Terra, and Sol use 1, 3, and 6 AI Credits per selected slide, respectively. The AI preserves the slide template and works inside existing layouts.",
             ]),
             ("Format or recover a file", [
                 "Apply text formatting changes fonts and point sizes without AI Credits.",

@@ -32,7 +32,6 @@ class TranslationWallet(PlatformWallet):
     return public(old)
    plan=active_plan(s,owner,now)
    if plan!='pro':raise PlatformBillingError('PRO_REQUIRED')
-   if model!='gpt-6-luna':raise PlatformBillingError('INVALID_BILLING_REQUEST')
    if expected_plan is not None and plan!=expected_plan:raise PlatformBillingError('PLAN_CHANGED')
    if max_credits is not None and(type(max_credits)is not int or max_credits<0 or(plan=='pro'and max_slides*RATES[model]>max_credits)):raise PlatformBillingError('QUOTE_CREDIT_LIMIT')
    r=PlatformReceipt(id=operation_id,owner=owner,service='translation',model=model,source_hash=source_hash,max_slides=max_slides,actual_slides=None,rate=RATES[model],monthly_used=0,topup_used=0,plan=plan,state='reserved',created_at=now,updated_at=now)
@@ -85,7 +84,7 @@ async def translation_action(action:str,request:Request):
    if snapshot['plan']!='pro':raise HTTPException(402,'PRO_REQUIRED')
    ent.ensure_pro_credit_cycle(b.subject)
    if b.expectedPlan!='pro' or b.maxCredits is None:raise HTTPException(400,'CREDIT_QUOTE_REQUIRED')
-   return wallet.reserve(b.subject,b.operationId,'gpt-6-luna',b.maxSlides,b.sourceHash,expected_plan='pro',max_credits=b.maxCredits)
+   return wallet.reserve(b.subject,b.operationId,b.model or 'gpt-6-luna',b.maxSlides,b.sourceHash,expected_plan='pro',max_credits=b.maxCredits)
   if action in {'settle','refund'}:
    with db.session() as session:
     receipt=session.get(PlatformReceipt,b.operationId)

@@ -1,5 +1,5 @@
 'use strict';
-const $=s=>document.querySelector(s),form=$('#form'),file=$('#file'),source=$('#source'),target=$('#target'),fit=$('#fit'),legacy=$('#legacy'),downloads=$('#downloads'),statusEl=$('#status'),submit=$('#submit'),retry=$('#retry');
+const $=s=>document.querySelector(s),form=$('#form'),file=$('#file'),source=$('#source'),target=$('#target'),fit=$('#fit'),model=$('#model'),legacy=$('#legacy'),downloads=$('#downloads'),statusEl=$('#status'),submit=$('#submit'),retry=$('#retry');
 async function loadLanguages(){const {languages}=await api('/api/languages');for(const lang of languages){source.add(new Option(lang==='auto'?'Detect automatically':lang,lang));if(lang!=='auto')target.add(new Option(lang,lang));}target.value='Indonesian';summary();}
 let csrf='',job=null,polling=false,busy=false,signedIn=false;
 let quote=null,checking=false,revision=0,quoteMessage='';
@@ -10,14 +10,14 @@ const connectionMessage='Connection interrupted. Try again when it is back.';
 const errorText=error=>error.name==='TypeError'||error.name==='TimeoutError'?connectionMessage:error.message;
 function renderQuote(){
  const remainder=quote?quote.available_credits-quote.required_credits:null;
- const text=quoteMessage||(remainder<0?'This needs '+quote.required_credits+' AI Credits. You have '+quote.available_credits+'. Add '+(-remainder)+' more to translate the full PowerPoint.':'');
+ const text=quoteMessage||(remainder<0?'This needs '+quote.required_credits+' AI Credits. You have '+quote.available_credits+'. Add '+(-remainder)+' more to translate the full PowerPoint.':quote?quote.required_credits+' AI Credits for '+quote.slides+' slides.':'');
  creditStatus.closest('.translation-credit-check').hidden=!text;
  creditStatus.textContent=text;
  creditStatus.setAttribute('role',remainder<0?'alert':'status');
  topup.hidden=remainder===null||remainder>=0;
  submit.disabled=!signedIn||busy||checking||!quote||remainder<0;
 }
-function setBusy(value){busy=value;renderQuote();}
+function setBusy(value){busy=value;model.disabled=value;renderQuote();}
 async function checkFile(){
  const input=file.files[0];
  if(!input||checking||busy||!signedIn)return;
@@ -28,7 +28,7 @@ async function checkFile(){
    const {account}=await api('/api/account');
    if(current===revision)quote.available_credits=account.credits.total;
   }else{
-   const params=new URLSearchParams({filename:input.name,allow_legacy:legacy.checked});
+   const params=new URLSearchParams({filename:input.name,allow_legacy:legacy.checked,model:model.value});
    const estimate=await api('/api/jobs/preflight?'+params,{method:'POST',body:input},progress=>{
     if(current===revision){quoteMessage=window.NotePresoUpload.describe(progress,'Counting slides and checking credits…');renderQuote();}
    });
@@ -63,8 +63,9 @@ function message(text,title='READY'){
  statusEl.setAttribute('role',isFailure?'alert':'status');statusEl.textContent=text;$('#status-title').textContent=title;
  if(isFailure&&title!=='RECONNECTING')section.scrollIntoView({block:'nearest'});
 }
-function summary(){ $('#generation-summary').textContent=`Translate slides and speaker notes into ${target.value}. 1 AI Credit per slide. Your source file stays unchanged.`; }
+function summary(){ $('#generation-summary').textContent=`Translate slides and speaker notes into ${target.value}. Rate: ${model.selectedOptions[0].dataset.rate} AI Credits per slide. Your source file stays unchanged.`; }
 target.addEventListener('change',summary);
+model.addEventListener('change',()=>{summary();fileChanged();});
 file.addEventListener('change',()=>{legacy.closest('label').hidden=!file.files[0]?.name.toLowerCase().endsWith('.ppt');$('#file-label').textContent=file.files[0]?`${file.files[0].name} · ${(file.files[0].size/1048576).toFixed(1)} MB`:'Your original file stays unchanged.';fileChanged();});
 async function api(url,options={},onProgress){
  const headers={...(options.headers||{}),...(options.method==='POST'?{'X-CSRF-Token':csrf}:{})};
@@ -116,7 +117,7 @@ form.addEventListener('submit',async e=>{
  let phase='upload';
  $('#status-count').textContent='';
  $('#progress-bar').style.width='0%';
- try{const q=new URLSearchParams({filename:f.name,job_id:id,source:source.value,target:target.value,fit:fit.value,allow_legacy:legacy.checked});await api('/api/jobs?'+q,{method:'POST',body:f},progress=>{
+ try{const q=new URLSearchParams({filename:f.name,job_id:id,source:source.value,target:target.value,fit:fit.value,model:model.value,allow_legacy:legacy.checked});await api('/api/jobs?'+q,{method:'POST',body:f},progress=>{
    phase=progress.phase;
    upload.update(progress);
    message(window.NotePresoUpload.describe(progress,'Upload complete. Validating the PowerPoint and preparing translation…'),phase==='upload'?'UPLOADING':'VALIDATING');

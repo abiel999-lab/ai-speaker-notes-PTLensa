@@ -4,7 +4,7 @@ export const resourceSchema=z.object({id:z.string().uuid(),name:z.string().min(1
 export const workspaceSchema=z.object({kind:z.enum(["brief","document"]).optional(),brief:z.string().max(12000),policy:z.enum(['preserve','draft']),resources:z.array(resourceSchema).max(6)}).strict().refine(v=>v.resources.reduce((s,r)=>s+r.text.length,0)<=480000,'Resources exceed combined limit');
 export function contentFromResources(workspace){const contents=workspace.resources.filter(r=>r.role==='content');if(!contents.length)throw Error('CONTENT_SOURCE_REQUIRED');return contents.map(r=>r.text).join('\n\n---\n\n');}
 export function registerWorkspaceRoutes(app,repo,cfg,auth){app.post('/api/workspace/draft',{preHandler:auth,config:{rateLimit:{max:6,timeWindow:'1 hour'}}},async(req,reply)=>{
- const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(['low','medium','high']).default('medium'),sections:z.number().int().min(3).max(30)}).strict().parse(req.body);
+ const body=z.object({workspace:workspaceSchema,model:z.enum(['gpt-6-luna','gpt-6.1-terra','gpt-6.2-sol']),language:z.enum(LANGUAGES),reasoningEffort:z.enum(['low','medium','high']).default('medium'),sections:z.number().int().min(3).max(30)}).strict().parse(req.body);
  if(body.workspace.policy!=='draft')return reply.code(400).send({error:'CONTENT_POLICY_INVALID'});if(!body.workspace.brief.trim()&&body.workspace.kind!=='document')return reply.code(400).send({error:'BRIEF_REQUIRED'});
  if(body.workspace.kind==='document'&&!body.workspace.resources.some(r=>r.role==='content'))return reply.code(400).send({error:'CONTENT_SOURCE_REQUIRED'});
  if(!cfg.key)return reply.code(503).send({error:'AI_NOT_CONFIGURED'});

@@ -9,6 +9,7 @@ from typing import Any
 from app.core.config import Settings
 from app.core.database import DatabaseManager
 from app.core.entitlements import EntitlementService
+from app.core.topup_catalog import CURRENT_TOPUPS
 from app.services.payments.paddle import PaddlePaymentClient
 from app.services.payments.stripe import StripePaymentClient
 from app.services.payments.xendit import XenditPaymentClient
@@ -169,6 +170,15 @@ class BillingService:
             },
         }
 
+        if product in CURRENT_TOPUPS:
+            credits, previous = CURRENT_TOPUPS[product]
+            return {
+                "product": product,
+                "credits": credits,
+                "price_id": getattr(self.settings, f"paddle_{product}_price_id").strip(),
+                "price_minor": packs[previous]["price_minor"],
+            }
+
         pack = packs.get(product)
 
         if pack is None:
@@ -235,9 +245,7 @@ class BillingService:
 
         supported_products = {
             "pro",
-            "topup_250",
-            "topup_500",
-            "topup_750",
+            *CURRENT_TOPUPS,
         }
 
         if selected_product not in supported_products:
@@ -254,6 +262,9 @@ class BillingService:
 
         # Credit top-ups are currently a Paddle-only product.
         is_topup = selected_product.startswith("topup_")
+
+        if is_topup and not self._topup_pack_for(selected_product)["price_id"].startswith("pri_"):
+            raise BillingError("This top-up is not currently available.", status_code=503)
 
         if is_topup and selected_provider != "paddle":
             raise BillingError(
@@ -959,10 +970,18 @@ class BillingService:
                 "topup_250",
                 "topup_500",
                 "topup_750",
+                *CURRENT_TOPUPS,
             }
 
             if product not in supported_products:
-                if reference_id.startswith("np-topup-250-"):
+                current_product = next(
+                    (pack for pack in CURRENT_TOPUPS
+                     if reference_id.startswith(f"np-{pack.replace('_', '-')}-")),
+                    None,
+                )
+                if current_product:
+                    product = current_product
+                elif reference_id.startswith("np-topup-250-"):
                     product = "topup_250"
                 elif reference_id.startswith("np-topup-500-"):
                     product = "topup_500"

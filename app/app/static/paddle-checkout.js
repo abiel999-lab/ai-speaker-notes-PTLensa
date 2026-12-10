@@ -8,7 +8,8 @@
   const transactionId=new URLSearchParams(window.location.search).get('_ptxn')||'';
   const product=sessionStorage.getItem('notepreso.pendingBillingProduct')||'pro';
   const names={pro:'NotePreso Pro',topup_250:'250 AI Credits',
-    topup_500:'500 AI Credits',topup_750:'750 AI Credits'};
+    topup_500:'500 AI Credits',topup_750:'750 AI Credits',
+    topup_v2_500:'500 AI Credits',topup_v2_1000:'1,000 AI Credits',topup_v2_1500:'1,500 AI Credits'};
   const title=document.querySelector('.paddle-checkout-card h1');
   if(title) title.textContent=names[product]||'NotePreso Checkout';
   function renderOrder(event){

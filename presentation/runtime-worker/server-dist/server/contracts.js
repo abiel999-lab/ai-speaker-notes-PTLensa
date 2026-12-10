@@ -22,7 +22,7 @@ export const settingsSchema = z
     useAI: z.boolean(),
     images: z.boolean(),
     assetId: z.string().uuid().nullable().optional(),
-    model: z.enum(["gpt-6-luna", "gpt-6.1-terra"]).optional(),
+    model: z.enum(["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]).optional(),
     template: z
         .enum(["editorial", "minimal", "studio", "executive"])
         .optional(),

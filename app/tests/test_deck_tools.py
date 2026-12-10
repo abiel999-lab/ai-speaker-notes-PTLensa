@@ -114,7 +114,7 @@ def test_credit_check_covers_fixer_selection_and_blocks_before_ai(service, prese
     assert estimate.status_code == 200
     assert estimate.json() == {
         "slides": 2, "required_credits": 2, "available_credits": 2,
-        "rates": {"gpt-6-luna": 1, "gpt-6.1-terra": 3},
+        "rates": {"gpt-6-luna": 1, "gpt-6.1-terra": 3, "gpt-6.2-sol": 6},
     }
     url = base + "/jobs/" + str(uuid4())
     response = client.post(url, headers=headers, files=files_for(presentation),

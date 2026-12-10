@@ -11,12 +11,17 @@ export const ASTRA_PRICING = {
     perMillion: { input: 10, cachedInput: 1, cacheWrite: 12.5, output: 50 },
 };
 export const TERRA_PRICING={version:"terra-2026-10-28",model:"gpt-6.1-terra",currency:"USD",verifiedAt:"2026-10-28",source:"https://developers.openai.com/api/docs/models/gpt-6.1-terra",perMillion:{input:1,cachedInput:.05,cacheWrite:1.25,output:5}};
+export const SOL_PRICING = {
+    version: "sol-2026-12-10", model: "gpt-6.2-sol", currency: "USD",
+    perMillion: { input: 2, cachedInput: 0.10, cacheWrite: 2.50, output: 10 },
+};
 export const PRICING_VERSIONS = {
+    [SOL_PRICING.version]: SOL_PRICING,
     [TERRA_PRICING.version]:TERRA_PRICING,[TOKEN_PRICING.version]: TOKEN_PRICING, [ASTRA_PRICING.version]: ASTRA_PRICING,
 };
 export function estimateTokenCost(input, output, payload, expectedModel = "gpt-6-luna") {
     const valid = (n) => Number.isSafeInteger(n) && Number(n) >= 0 && Number(n) <= 1e9;
-    const pricing = expectedModel === "gpt-6.1-terra" ? TERRA_PRICING : expectedModel === "gpt-6-astra" ? ASTRA_PRICING : expectedModel === "gpt-6-luna" ? TOKEN_PRICING : null;
+    const pricing = expectedModel === "gpt-6.2-sol" ? SOL_PRICING : expectedModel === "gpt-6.1-terra" ? TERRA_PRICING : expectedModel === "gpt-6-astra" ? ASTRA_PRICING : expectedModel === "gpt-6-luna" ? TOKEN_PRICING : null;
     const unknown = { nanoUsd: null, cached: null, written: null, assumed: true, pricingVersion: pricing?.version || "unknown" };
     if (!pricing)
         return unknown;

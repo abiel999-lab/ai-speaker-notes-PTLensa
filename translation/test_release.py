@@ -88,4 +88,29 @@ class AccessTests(unittest.TestCase):
    self.assertEqual(response.status_code,200)
    enqueue.assert_called_once_with(job)
 
+ def test_sol_quote_reservation_and_saved_model(self):
+  from uuid import uuid4
+  who=self.login()
+  headers={'Origin':m.ORIGIN,'X-CSRF-Token':who.csrf}
+  buffer=io.BytesIO()
+  with zipfile.ZipFile(buffer,'w') as archive:
+   archive.writestr('ppt/presentation.xml',f'<p:presentation xmlns:p="{m.P}"><p:sldIdLst><p:sldId id="256"/><p:sldId id="257"/></p:sldIdLst></p:presentation>')
+  data=buffer.getvalue()
+  params={'filename':'sol.pptx','model':'gpt-6.2-sol'}
+  self.credits=12
+  quote=self.client.post('/api/jobs/preflight',params=params,content=data,headers=headers)
+  self.assertEqual(quote.json(),{'slides':2,'required_credits':12,'available_credits':12})
+  job=str(uuid4())
+  with patch.object(m,'enqueue'):
+   created=self.client.post('/api/jobs',params={**params,'job_id':job},content=data,headers=headers)
+  self.assertEqual(created.status_code,200)
+  self.assertEqual(m.read(m.job_path(job))['model'],'gpt-6.2-sol')
+  receipts=[{'state':'reserved'},{'state':'committed','chargedCredits':12}]
+  with patch.object(m,'billing',side_effect=receipts) as billing, patch.object(m,'translate_file'), patch.object(m,'OpenAITranslator') as translator:
+   m.worker(job)
+  self.assertEqual(billing.call_args_list[0].kwargs['maxCredits'],12)
+  self.assertEqual(billing.call_args_list[0].kwargs['model'],'gpt-6.2-sol')
+  self.assertEqual(translator.call_args.args[0],'gpt-6.2-sol')
+  self.assertEqual(m.read(m.job_path(job))['charged_credits'],12)
+
 if __name__=='__main__':unittest.main()

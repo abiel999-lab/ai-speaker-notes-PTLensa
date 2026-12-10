@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.database import (Base,DatabaseManager,UserRow,SubscriptionRow,ManualAccessGrantRow,CreditWalletRow,CreditLedgerRow,FreeWeeklyUsageRow,FreePresentationReservationRow)
 from app.core.free_quota import week_bounds
-RATES={'gpt-6-luna':1,'gpt-6.1-terra':3}
+from app.core.model_policy import CUSTOMER_RATES as RATES
 class PlatformBillingError(ValueError):
  def __init__(self,code):self.code=code;super().__init__(code)
 class PlatformReceipt(Base):

@@ -6,7 +6,7 @@
   const workspace=document.querySelector('#workspace-settings-summary');
   if(workspace){
    const get=id=>document.querySelector('#'+id);
-   const model=get('model')?.value==='gpt-6.1-terra'?'Terra · 3 credits/slide':'Luna · 1 credit/slide';
+   const model=({'gpt-6.1-terra':'Terra · 3 credits/slide','gpt-6.2-sol':'Sol · 6 credits/slide'})[get('model')?.value] || 'Luna · 1 credit/slide';
    workspace.textContent=[model,get('language')?.selectedOptions[0]?.textContent.trim(),get('audience')?.selectedOptions[0]?.textContent.trim(),descriptions[get('depth')?.value],lengths[get('note-length')?.value],get('use-vision')?.value==='true'?'Text + Vision':'Text only'].filter(Boolean).join(' · ');
   }
   const home=document.querySelector('#home-settings-summary');

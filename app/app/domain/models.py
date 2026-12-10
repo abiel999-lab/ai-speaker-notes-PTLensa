@@ -158,6 +158,7 @@ class GenerationEngine(StrEnum):
 class OpenAIModel(StrEnum):
     gpt_6_luna = "gpt-6-luna"
     gpt_6_1_terra = "gpt-6.1-terra"
+    gpt_6_2_sol = "gpt-6.2-sol"
     gpt_5_6_luna = "gpt-5.6-luna"
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID
 from fastapi import APIRouter,Request,HTTPException
 from pydantic import BaseModel,ConfigDict,Field
-from app.core.platform_wallet import PlatformWallet,PlatformBillingError
+from app.core.platform_wallet import PlatformWallet,PlatformBillingError,RATES
 router=APIRouter(prefix='/api/internal/platform/v2',include_in_schema=False)
 SECRET_FILE=Path('/app/.notepreso-platform-v2.json')
 class Body(BaseModel):
@@ -62,7 +62,7 @@ async def platform(action:str,request:Request):
   if action=='account':
    value=ent.account_snapshot(b.subject);value['credits']=ent.credit_snapshot(b.subject)
    from fastapi.encoders import jsonable_encoder
-   return jsonable_encoder({'account':value,'models':[{'id':'gpt-6-luna','creditsPerSlide':1},{'id':'gpt-6.1-terra','creditsPerSlide':3}]})
+   return jsonable_encoder({'account':value,'models':[{'id':model,'creditsPerSlide':rate} for model,rate in RATES.items()]})
   if action=='reserve':
    snapshot=ent.account_snapshot(b.subject)
    if snapshot['plan']=='pro':ent.ensure_pro_credit_cycle(b.subject)

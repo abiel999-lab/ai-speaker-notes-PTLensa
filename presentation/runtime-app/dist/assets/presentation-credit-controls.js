@@ -41,6 +41,6 @@ export function creditMessage(quote) {
   }
   if (quote.blocked==='FREE_SLIDE_LIMIT') return `This presentation needs up to ${quote.maxSlides} slides. Your Free preview allows ${quote.previewLimit}.`;
   if (quote.blocked==='FREE_WEEKLY_LIMIT') return 'Your weekly Free previews have been used.';
-  if (quote.blocked==='TERRA_REQUIRES_PRO') return 'Terra requires Pro. Choose Luna for a free preview.';
+  if (quote.blocked==='TERRA_REQUIRES_PRO') return 'Terra and Sol require Pro. Choose Luna for a free preview.';
   return '';
 }

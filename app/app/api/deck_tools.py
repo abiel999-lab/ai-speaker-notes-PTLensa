@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.api.suite_routes import FIXER, PRESENTATION, UPDATE_DRAFT, host_product
 from app.core.entitlements import PlanLimitError
-from app.core.model_policy import credits_for_slides
+from app.core.model_policy import PRO_MODELS, credits_for_slides
 from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, OpenAIModel, PresentationDeck
 from app.services.chat import JobChatService
@@ -39,7 +39,7 @@ from app.services.update_attachment import UPDATE_ATTACHMENT_BYTES, attachment_t
 
 router = APIRouter(prefix="/api/v1/deck-tools", tags=["deck tools"])
 logger = logging.getLogger(__name__)
-QAModel = Literal[OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra]
+QAModel = Literal[OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra, OpenAIModel.gpt_6_2_sol]
 
 # One deck-tool operation per app process to bound peak memory and temporary files.
 _slots = BoundedSemaphore(1)
@@ -180,6 +180,9 @@ def qa(
     model: QAModel | None = Form(None),
 ):
     owner, client, default_model = access(request, "qa")
+    if model in PRO_MODELS and request.app.state.settings.auth_enabled:
+        if request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro":
+            raise HTTPException(402, "Terra and Sol require an active Pro account.")
     if (file is None) == (job_id is None):
         raise HTTPException(422, "Select one PowerPoint to prepare questions.")
     with deck_slot():
@@ -425,7 +428,7 @@ def quote_fixer(
     result = slide_credit_quote(request, owner, OpenAIModel.gpt_6_luna, count)
     result["rates"] = {
         model.value: credits_for_slides(model, 1)
-        for model in (OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra)
+        for model in (OpenAIModel.gpt_6_luna, OpenAIModel.gpt_6_1_terra, OpenAIModel.gpt_6_2_sol)
     }
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
@@ -589,7 +592,7 @@ def start_task(
         raise HTTPException(422, "Model selection in PPT Fixer is available for Improve slides.")
     if draft and (kind != "update" or not UPDATE_DRAFT.fullmatch(draft)):
         raise HTTPException(422, "Invalid PowerPoint update draft.")
-    if kind == "update" and model and request.app.state.settings.auth_enabled:
+    if (kind == "update" and model or kind == "qa" and model in PRO_MODELS) and request.app.state.settings.auth_enabled:
         if request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro":
             raise HTTPException(402, "This feature requires an active Pro subscription.")
     instruction = instruction.strip()

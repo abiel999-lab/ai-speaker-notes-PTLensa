@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 
 from app.api.routes import _owned_job, _reject_cross_site_browser_request, _require_api_access
 from app.core.entitlements import PlanLimitError
-from app.domain.models import JobStatus
+from app.core.model_policy import PRO_MODELS
+from app.domain.models import JobStatus, OpenAIModel
 from app.services.chat import ChatBusyError, ChatLimitError
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["chat"])
@@ -20,6 +21,7 @@ general_router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20_000)
     slide_number: int | None = Field(default=None, ge=1, le=10_000)
+    model: OpenAIModel | None = None
 
 
 class ChatResponse(BaseModel):
@@ -35,6 +37,15 @@ def _enforce_message_limit(message: str, limit: int) -> None:
             status_code=422,
             detail=f"Message is too long ({len(message)} characters; limit {limit}).",
         )
+
+
+def _require_chat_model(request: Request, owner: str, model: str | None) -> None:
+    if (
+        model in PRO_MODELS
+        and request.app.state.settings.auth_enabled
+        and request.app.state.entitlements.account_snapshot(owner)["plan"] != "pro"
+    ):
+        raise HTTPException(status_code=402, detail="Terra and Sol require an active Pro account.")
 
 
 def _processing_state(history: list[dict[str, object]]) -> tuple[bool, str | None]:
@@ -83,6 +94,7 @@ def general_chat(request: Request, payload: ChatRequest) -> ChatResponse:
     identity = _require_api_access(request, mutate=True)
     settings = request.app.state.settings
     _enforce_message_limit(payload.message, settings.chat_max_message_chars)
+    _require_chat_model(request, identity.owner_key, payload.model)
     if not settings.openai_configured or request.app.state.chat_service is None:
         raise HTTPException(status_code=503, detail="Chat AI is unavailable because OpenAI is not configured.")
     try:
@@ -93,6 +105,7 @@ def general_chat(request: Request, payload: ChatRequest) -> ChatResponse:
         result = request.app.state.chat_service.ask_general(
             chat_dir=_general_chat_dir(request),
             message=payload.message,
+            model=payload.model.value if payload.model else None,
             owner=identity.owner_key,
         )
     except ChatBusyError as exc:
@@ -157,6 +170,7 @@ def chat(request: Request, job_id: UUID, payload: ChatRequest) -> ChatResponse:
     job = _owned_job(request, str(job_id))
     settings = request.app.state.settings
     _enforce_message_limit(payload.message, settings.chat_max_message_chars)
+    _require_chat_model(request, identity.owner_key, payload.model)
     if not settings.openai_configured or request.app.state.chat_service is None:
         raise HTTPException(status_code=503, detail="Chat AI is unavailable because OpenAI is not configured.")
     if job.status != JobStatus.completed:
@@ -172,7 +186,7 @@ def chat(request: Request, job_id: UUID, payload: ChatRequest) -> ChatResponse:
             slide_number=payload.slide_number,
             owner=identity.owner_key,
             job_id=str(job_id),
-            model=job.options.model.value,
+            model=payload.model.value if payload.model else job.options.model.value,
         )
     except ChatBusyError as exc:
         request.app.state.entitlements.release_chat_message(identity.owner_key)

@@ -22,7 +22,7 @@ export function decodeJournal(body) {
         (body.motion !== undefined && !['none', 'keynote'].includes(body.motion)) ||
         (body.fontScale !== undefined && (!Number.isFinite(body.fontScale) || body.fontScale < .85 || body.fontScale > 1.15)) ||
         (body.density !== undefined && !['comfortable', 'compact'].includes(body.density)) ||
-        (body.artModel!==undefined && !['gpt-6-luna','gpt-6.1-terra'].includes(body.artModel)) ||
+        (body.artModel!==undefined && !['gpt-6-luna','gpt-6.1-terra','gpt-6.2-sol'].includes(body.artModel)) ||
         ['includeSpeakerNotes', 'interactiveLinks', 'reviewOutput', 'sourcePagesOnly', 'editableSource', 'renderPreview', 'generateCoverArtwork'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean') ||
         (body.presenterContext !== undefined && (typeof body.presenterContext !== 'string' || body.presenterContext.length > 3000))
     );
