@@ -16,6 +16,7 @@ from app.domain.models import (
 )
 from app.services.integrity import IntegrityCheckError, PptxIntegrityValidator
 from app.services.notes.factory import NotesGeneratorFactory
+from app.services.notes.openai_generator import OpenAINotesGenerator
 from app.services.notes_writer import PptxNotesWriter
 from app.services.ppt_parser import PptxParser
 from app.services.ppt_renderer import SlideRenderer
@@ -120,6 +121,11 @@ class PresentationPipeline:
             )
             enforce_cost_guardrail(estimate, self.settings)
 
+        generator = self.generator_factory.get(options.engine, options.model.value)
+        generated = (
+            generator.completed_checkpoint(deck, generation_deck, options, input_path.parent)
+            if isinstance(generator, OpenAINotesGenerator) else None
+        )
         rendered_map: dict[int, Path] = {}
         vision_renderer: str | None = None
         needs_vision = (
@@ -127,7 +133,10 @@ class PresentationPipeline:
             and options.use_vision
             and bool(generation_deck.slides)
         )
-        if needs_vision:
+        if generated is not None:
+            progress(3, 5, "Restoring completed AI notes from checkpoint")
+            report_slide_progress(generated.resumed_slide_count)
+        elif needs_vision:
             progress(2, 5, "Rendering target slides for AI visual understanding")
             if not self.settings.openai_use_vision:
                 warnings.append(
@@ -155,6 +164,10 @@ class PresentationPipeline:
                     )
                     vision_renderer = self.renderer.name
                 except Exception as batch_exc:
+                    if self.renderer.name == "libreoffice":
+                        # LibreOffice converts the entire deck before it selects pages.
+                        # Retrying individual slides would repeat the same failed conversion.
+                        raise
                     # A single malformed/unsupported slide must not disable Vision for the
                     # entire deck. Recover slide-by-slide and keep every successful image.
                     recovered: dict[int, Path] = {}
@@ -200,25 +213,33 @@ class PresentationPipeline:
         elif not options.use_vision:
             progress(2, 5, "Preparing text-only AI generation context")
 
-        generator = self.generator_factory.get(options.engine, options.model.value)
-        label = "AI speaker notes" if options.engine == GenerationEngine.openai else "MVP test notes"
-        progress(3, 5, f"Generating {label} for {len(generation_deck.slides)} slide(s)")
-        generated = generator.generate(
-            generation_deck,
-            effective_options,
-            full_deck=deck,
-            rendered_slides=rendered_map,
-            artifact_dir=input_path.parent,
-            status=lambda message: progress(3, 5, message),
-            **({"slide_progress": report_slide_progress} if slide_progress is not None else {}),
-        )
+        reused_checkpoint = generated is not None
+        if generated is None:
+            label = "AI speaker notes" if options.engine == GenerationEngine.openai else "MVP test notes"
+            progress(3, 5, f"Generating {label} for {len(generation_deck.slides)} slide(s)")
+            generated = generator.generate(
+                generation_deck,
+                effective_options,
+                full_deck=deck,
+                rendered_slides=rendered_map,
+                artifact_dir=input_path.parent,
+                status=lambda message: progress(3, 5, message),
+                **({"slide_progress": report_slide_progress} if slide_progress is not None else {}),
+            )
         warnings.extend(item for item in generated.warnings if item not in warnings)
 
         report_path = input_path.parent / "ai-generation-report.json"
+        rendered_count = len(rendered_map)
         if generated.provider == "openai" and report_path.exists():
             try:
                 report = json.loads(report_path.read_text(encoding="utf-8"))
+                if reused_checkpoint:
+                    vision_renderer = report.get("vision_renderer")
+                    prior_count = report.get("vision_rendered_count")
+                    if type(prior_count) is int and 0 <= prior_count <= target_count:
+                        rendered_count = prior_count
                 report["vision_renderer"] = vision_renderer if generated.used_vision else None
+                report["vision_rendered_count"] = rendered_count
                 report["preflight_estimated_cost_usd"] = preflight_cost
                 report["warnings"] = warnings
                 report_path.write_text(
@@ -286,7 +307,7 @@ class PresentationPipeline:
             recovered_slide_count=generated.recovered_slide_count,
             warnings=warnings,
             vision_target_count=len(generation_deck.slides) if needs_vision else 0,
-            vision_rendered_count=len(rendered_map) if needs_vision else 0,
+            vision_rendered_count=rendered_count if needs_vision else 0,
             hidden_slide_count=hidden_slide_count,
             image_dominant_slide_count=image_dominant_slide_count,
             external_image_count=external_image_count,
@@ -300,6 +321,43 @@ class PresentationPipeline:
         if limit is None or len(deck.slides) <= limit:
             return deck
         return PresentationDeck(slide_count=deck.slide_count, slides=deck.slides[:limit])
+
+    def recover_notes(self, input_path: Path, output_path: Path, options: GenerationOptions) -> PipelineResult:
+        """Save AI notes that finished and fill gaps from slide content."""
+        deck = self.parser.parse(input_path)
+        eligible = self._select_generation_deck(deck, options.notes_mode)
+        target = self._limit_generation_deck(eligible, options.target_slide_limit)
+        notes: dict[int, str] = {}
+        try:
+            generator = self.generator_factory.get(options.engine, options.model.value)
+            if isinstance(generator, OpenAINotesGenerator):
+                matched = generator.compatible_checkpoint(deck, target, options, input_path.parent)
+                if matched is not None:
+                    checkpoint, _ = matched
+                    notes = {slide.number: checkpoint.notes[str(slide.number)]
+                             for slide in target.slides if checkpoint.notes.get(str(slide.number), "").strip()}
+        except (RuntimeError, ValueError):
+            pass
+        resumed = len(notes)
+        for slide in target.slides:
+            if slide.number in notes:
+                continue
+            content = list(dict.fromkeys(text for text in [slide.title, *slide.texts] if text and text.strip()))
+            content.extend(" | ".join(row) for table in slide.tables for row in table)
+            notes[slide.number] = "\n".join(content) or "Visual slide. Review the slide before presenting."
+        self.notes_writer.write(input_path, notes, output_path, mode=options.notes_mode)
+        self.integrity_validator.validate(input_path, output_path, generated_notes=notes, mode=options.notes_mode)
+        changed_existing = sum(slide.number in notes and slide.has_existing_notes for slide in deck.slides)
+        preserved = deck.existing_notes_count - (changed_existing if options.notes_mode == NotesMode.replace_all else 0)
+        remaining = len(eligible.slides) - len(target.slides)
+        return PipelineResult(
+            deck=deck, slide_count=deck.slide_count, target_slide_count=len(target.slides),
+            remaining_unprocessed_slides=remaining,
+            preview_limited=options.target_slide_limit is not None and remaining > 0,
+            existing_notes_count=deck.existing_notes_count, generated_notes_count=len(notes),
+            preserved_existing_notes_count=preserved, provider="source-recovery", resumed_slide_count=resumed,
+            warnings=["Recovered notes use slide text where AI notes were unavailable. Review wording, language and visual-only slides."],
+        )
 
     @staticmethod
     def _select_generation_deck(deck: PresentationDeck, mode: NotesMode) -> PresentationDeck:

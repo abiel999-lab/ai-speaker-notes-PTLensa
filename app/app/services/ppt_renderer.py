@@ -313,11 +313,18 @@ class LibreOfficeSlideRenderer:
                 matrix = fitz.Matrix(zoom, zoom)
                 rendered: dict[int, Path] = {}
                 for number in sorted(requested):
-                    page = document[number - 1]
-                    pixmap = page.get_pixmap(matrix=matrix, alpha=False)
                     target = output_dir / f"slide-{number:03d}.png"
-                    pixmap.save(target)
+                    try:
+                        page = document[number - 1]
+                        pixmap = page.get_pixmap(matrix=matrix, alpha=False)
+                        pixmap.save(target)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        target.unlink(missing_ok=True)
+                        logger.warning("slide_rasterization_failed slide=%s type=%s", number, type(exc).__name__)
+                        continue
                     rendered[number] = target
+                if not rendered:
+                    raise RuntimeError("LibreOffice PDF contained no renderable target pages.")
                 return rendered
             finally:
                 document.close()

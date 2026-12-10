@@ -25,6 +25,21 @@ from app.services.ppt_parser import PptxParser
 from app.services.update_attachment import attachment_text
 
 
+def test_restart_after_validated_export_keeps_download(tmp_path, presentation):
+    from time import time
+
+    state = {"kind": "update", "status": "processing", "updated": time() - deck_tasks.STALE_SECONDS - 1}
+    (tmp_path / "result.pptx").write_bytes(presentation)
+    deck_tasks.save(tmp_path, state)
+    assert deck_tasks.read(tmp_path)["status"] == "failed"
+
+    deck_tasks.save(tmp_path, {**state, "output_validated": True})
+    recovered = deck_tasks.read(tmp_path)
+    assert recovered["status"] == "completed"
+    assert recovered["progress"] == 100
+    assert (tmp_path / "result.pptx").read_bytes() == presentation
+
+
 @pytest.fixture
 def presentation():
     deck = Presentation()

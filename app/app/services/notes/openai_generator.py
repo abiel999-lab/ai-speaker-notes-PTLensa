@@ -515,6 +515,13 @@ class OpenAINotesGenerator:
         path: Path | None,
         signature: str,
     ) -> GenerationCheckpoint | None:
+        checkpoint = self._read_checkpoint(path)
+        if checkpoint is not None and checkpoint.signature != signature:
+            logger.info("Ignoring stale AI checkpoint because its generation signature changed.")
+            return None
+        return checkpoint
+
+    def _read_checkpoint(self, path: Path | None) -> GenerationCheckpoint | None:
         if not self.resume_checkpoints or path is None or not path.exists():
             return None
         try:
@@ -522,10 +529,44 @@ class OpenAINotesGenerator:
         except (OSError, ValidationError, ValueError) as exc:
             logger.warning("Ignoring unreadable AI checkpoint %s: %s", path, exc)
             return None
-        if checkpoint.version != CHECKPOINT_VERSION or checkpoint.signature != signature:
+        if checkpoint.version != CHECKPOINT_VERSION:
             logger.info("Ignoring stale AI checkpoint because its generation signature changed.")
             return None
         return checkpoint
+
+    def compatible_checkpoint(
+        self, full_deck: PresentationDeck, target_deck: PresentationDeck,
+        options: GenerationOptions, artifact_dir: Path,
+    ) -> tuple[GenerationCheckpoint, bool] | None:
+        """Accept a checkpoint from this deck and its original or text fallback mode."""
+        checkpoint = self._read_checkpoint(artifact_dir / "ai-checkpoint.json")
+        if checkpoint is None:
+            return None
+        variants = [(options, False)]
+        if options.use_vision:
+            variants.extend(((options, True), (options.model_copy(update={"use_vision": False}), False)))
+        for variant, used_vision in variants:
+            if checkpoint.signature == self._checkpoint_signature(full_deck, target_deck, variant, used_vision):
+                return checkpoint, used_vision
+        return None
+
+    def completed_checkpoint(
+        self, full_deck: PresentationDeck, target_deck: PresentationDeck,
+        options: GenerationOptions, artifact_dir: Path,
+    ) -> NotesGenerationResult | None:
+        matched = self.compatible_checkpoint(full_deck, target_deck, options, artifact_dir)
+        if matched is None or not target_deck.slides:
+            return None
+        checkpoint, used_vision = matched
+        targets = {str(slide.number) for slide in target_deck.slides}
+        if set(checkpoint.notes) != targets or not all(text.strip() for text in checkpoint.notes.values()):
+            return None
+        return NotesGenerationResult(
+            notes={int(number): text.strip() for number, text in checkpoint.notes.items()},
+            provider="openai", model=self.model, prompt_version=PROMPT_VERSION,
+            usage=checkpoint.usage, request_count=checkpoint.request_count,
+            used_vision=used_vision, resumed_slide_count=len(targets),
+        )
 
     def _save_checkpoint(
         self,

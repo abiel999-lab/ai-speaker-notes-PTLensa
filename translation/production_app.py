@@ -358,7 +358,9 @@ def retry(job:str,request:Request):
   p=owned(job,request.state.identity.subject);d=read(p)
   if d['status'] not in {'failed','recovered'}:raise HTTPException(409,'This job cannot be retried yet')
   if len(ACTIVE)>=4 or any(read(job_path(x))['owner']==d['owner'] for x in ACTIVE):raise HTTPException(429,'Please wait for your current job')
-  if d['phase'] in {'reserving','refunded'}:require_credit_balance(request,d['slides'])
+  if d['phase'] in {'reserving','refunded'}:
+   rate=MODEL_RATES[d.get('model') or 'gpt-6-luna']
+   require_credit_balance(request,d['slides']*rate)
   if d['phase']=='refunded':d.update(operation=str(uuid4()),phase='reserving')
   d.update(status='queued',provider_retries=0,next_retry_at=0);save(p,d);enqueue(job);return {'id':job}
 def translated_filename(job):

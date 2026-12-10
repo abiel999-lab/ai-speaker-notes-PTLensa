@@ -277,11 +277,12 @@ export class Repository {
     async admitJob(job, limits, chargeAi = false, replacement) {
         return this.atomic(admitJobProgram(job, !!this.pg, limits, chargeAi, replacement));
     }
-    async claimJob(id, token, ttl = 120000) {
+    async claimJob(id, token, ttl = 120000, journal = false) {
         const now = Date.now();
         const lock = this.pg ? " FOR UPDATE" : "";
+        const states = journal ? "('journal-building')" : "('queued','planning','building','verifying','rendering')";
         return this.atomic((function* () {
-            const rows = yield { sql: "SELECT data FROM generations WHERE id=$1 AND status IN ('queued','planning','building','verifying','rendering')" + lock, params: [id] };
+            const rows = yield { sql: "SELECT data FROM generations WHERE id=$1 AND status IN " + states + lock, params: [id] };
             if (!rows.length)
                 return null;
             const claimed = yield { sql: "INSERT INTO job_leases (generation_id,token,expires) VALUES ($1,$2,$3) ON CONFLICT(generation_id) DO UPDATE SET token=excluded.token,expires=excluded.expires WHERE job_leases.expires<=$4 RETURNING generation_id", params: [id, token, now + ttl, now] };
@@ -315,6 +316,10 @@ export class Repository {
     async recoverableJobs(limit = 50) {
         const rows = await this.rows("SELECT id FROM generations WHERE status IN ('queued','planning','building','verifying','rendering') AND NOT EXISTS (SELECT 1 FROM job_leases WHERE generation_id=generations.id AND expires>$1) ORDER BY id LIMIT $2", [Date.now(), limit]);
         return rows.map(row => String(row.id));
+    }
+    async recoverableJournalJobs(limit = 50) {
+        const rows = await this.rows("SELECT data FROM generations WHERE status='journal-building' AND data LIKE $2 AND NOT EXISTS (SELECT 1 FROM job_leases WHERE generation_id=generations.id AND expires>$1) ORDER BY id LIMIT $3", [Date.now(), '%"journalInputSaved":true%', limit]);
+        return rows.map(row => JSON.parse(row.data));
     }
     async getProject(id, owner) {
         const row = (await this.rows("SELECT data FROM projects WHERE id=$1 AND owner_id=$2", [

@@ -59,6 +59,11 @@ def read(path: Path) -> dict | None:
     if not record:
         return None
     age = time.time() - record["updated"]
+    if (record["status"] == "processing" and age >= STALE_SECONDS
+            and record.get("kind") in {"fix", "update"} and record.get("output_validated")
+            and (path / "result.pptx").is_file()):
+        record = {**record, "status": "completed", "progress": 100,
+                  "message": "PowerPoint recovered. Preview may be unavailable."}
     if age >= _ttl(record):
         return None
     if record["status"] == "processing" and age >= STALE_SECONDS:
@@ -88,7 +93,7 @@ def available(path: Path) -> bool:
         if not task.is_dir():
             continue
         try:
-            record = _read_record(task)
+            record = read(task)
             if now - task.stat().st_mtime >= TTL:
                 if not record or now - record["updated"] >= _ttl(record):
                     shutil.rmtree(task, ignore_errors=True)

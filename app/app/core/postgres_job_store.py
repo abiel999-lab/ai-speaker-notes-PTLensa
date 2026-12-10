@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from app.services.job_failure_events import record_failure
-
 import shutil
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.database import DatabaseManager, JobRow
 from app.core.job_store import JobNotFoundError
@@ -76,24 +75,40 @@ class PostgresJobStore:
         except OSError:
             pass
 
-    def recover_interrupted(self) -> int:
-        recovered = 0
-        for job in self.list_recent(limit=100):
-            if job.status not in {JobStatus.queued, JobStatus.processing}:
-                continue
-            job.status = JobStatus.failed
-            job.error = "Job was interrupted by a server restart before completion."
-            job.message = "Interrupted job is safe to retry; existing AI checkpoints are preserved."
-            self.save(job)
-            record_failure(self.base_dir, "NotePreso", job.id, job.owner, "PROCESS_INTERRUPTED",
-                           status="failed", stage="Restart recovery", attempt=job.attempt_count)
-            recovered += 1
-        return recovered
+    def interrupted_job_ids(self) -> list[str]:
+        with self.db.session() as session:
+            return list(session.scalars(select(JobRow.id).where(
+                JobRow.status.in_((JobStatus.queued.value, JobStatus.processing.value)),
+            ).order_by(JobRow.created_at, JobRow.id)))
+
+    @contextmanager
+    def execution_lock(self, job_id: str):
+        """Keep a single owner for a job across workers until processing finishes."""
+        if self.db.engine.dialect.name != "postgresql":
+            yield True
+            return
+        params = {"job_id": job_id}
+        with self.db.engine.connect() as conn:
+            locked = conn.scalar(text("SELECT pg_try_advisory_lock(hashtextextended(:job_id, 17830))"), params)
+            conn.commit()
+            try:
+                yield bool(locked)
+            finally:
+                if locked:
+                    try:
+                        conn.execute(text("SELECT pg_advisory_unlock(hashtextextended(:job_id, 17830))"), params)
+                        conn.commit()
+                    except Exception:
+                        conn.invalidate()
+                        raise
 
     def cleanup_expired(self, retention_hours: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(hours=retention_hours)
         with self.db.session() as session:
-            rows = session.execute(select(JobRow).where(JobRow.updated_at < cutoff)).scalars().all()
+            rows = session.execute(select(JobRow).where(
+                JobRow.updated_at < cutoff,
+                JobRow.status.in_((JobStatus.completed.value, JobStatus.failed.value)),
+            )).scalars().all()
             expired = [JobRecord.model_validate(row.payload) for row in rows]
         removed = 0
         for job in expired:

@@ -283,8 +283,21 @@ def deck_credits(request, owner, record, count):
 
 
 def save_output(edited, output):
-    with edited.file, output.open("wb") as target:
-        shutil.copyfileobj(edited.file, target, length=256 * 1024)
+    working = output.with_suffix(".working.pptx")
+    try:
+        with edited.file, working.open("wb") as target:
+            shutil.copyfileobj(edited.file, target, length=256 * 1024)
+        working.replace(output)
+    finally:
+        working.unlink(missing_ok=True)
+
+
+def save_validated_deck_result(settings, path, record):
+    output = path / "result.pptx"
+    validate_pptx_package(output, max_entries=settings.max_zip_entries,
+                          max_uncompressed_bytes=settings.max_uncompressed_bytes)
+    record["output_validated"] = True
+    deck_tasks.save(path, record)
 
 
 def render_fix_preview(settings, source, output, numbers):
@@ -363,6 +376,7 @@ def process_fix(request, owner, path, record, options, service):
                     progress=lambda done, total: progress(f"Improved {done} of {total} selected slides.", done, total),
                 )
                 save_output(edited, output)
+                save_validated_deck_result(settings, path, record)
         elif options["instruction"]:
             with ai_usage(request, owner):
                 edited = fix_deck(source, client=service.client, model=service.settings.openai_chat_model,
@@ -373,6 +387,8 @@ def process_fix(request, owner, path, record, options, service):
             save_output(edited, output)
         comparison = {"items": edited.changes, "total": edited.total_changes}
         numbers = sorted({item["slide"] for item in edited.changes})
+    if not record.get("output_validated"):
+        save_validated_deck_result(settings, path, record)
     progress("Preparing the slide comparison…")
     if mode is not None:
         record["preview"] = render_fix_preview(settings, None if record.get("mode") == "inspection" else source, output, numbers[:12])
@@ -512,6 +528,7 @@ def finish_task(request: Request, owner: str, path: Path, record: dict, options:
                     charge=lambda count: guards.enter_context(deck_credits(request, owner, record, count)),
                 )
                 save_output(edited, path / "result.pptx")
+                save_validated_deck_result(request.app.state.settings, path, record)
             if modern:
                 stage = "render_preview"
                 progress("Rendering your new PowerPoint slides…")

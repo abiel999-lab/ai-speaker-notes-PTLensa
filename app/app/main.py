@@ -7,7 +7,7 @@ import os
 import smtplib
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -143,16 +143,36 @@ async def lifespan(app: FastAPI):
     )
     app.state.support_mailer = SupportMailer(settings)
     app.state.support_limiter = SupportRateLimiter()
-    interrupted = store.recover_interrupted()
-    if interrupted:
-        logger.warning("startup_recovery interrupted_jobs=%s", interrupted)
+    if not isinstance(store, PostgresJobStore):
+        store.recover_interrupted()
     if hold_startup_retention():
         logger.info("retention_cleanup_deferred_for_release")
     else:
         removed = store.cleanup_expired(settings.job_retention_hours)
         if removed:
             logger.info("retention_cleanup removed_jobs=%s", removed)
-    yield
+    async def resume_jobs() -> None:
+        while True:
+            try:
+                interrupted = await asyncio.to_thread(store.interrupted_job_ids)
+            except Exception:
+                logger.exception("recovery_queue_unavailable")
+            else:
+                for job_id in interrupted:
+                    try:
+                        await asyncio.to_thread(app.state.processor.run, job_id, resume_interrupted=True)
+                    except Exception:
+                        logger.exception("job_resume_failed job_id=%s", job_id)
+            await asyncio.sleep(30)
+
+    recovery_task = asyncio.create_task(resume_jobs()) if isinstance(store, PostgresJobStore) else None
+    try:
+        yield
+    finally:
+        if recovery_task is not None:
+            recovery_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await recovery_task
 
 
 app = FastAPI(

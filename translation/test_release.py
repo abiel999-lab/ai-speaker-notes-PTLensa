@@ -113,4 +113,26 @@ class AccessTests(unittest.TestCase):
   self.assertEqual(translator.call_args.args[0],'gpt-6.2-sol')
   self.assertEqual(m.read(m.job_path(job))['charged_credits'],12)
 
+ def test_sol_retry_quotes_same_price_and_preserves_operation_when_blocked(self):
+  from uuid import uuid4
+  who=self.login();headers={'Origin':m.ORIGIN,'X-CSRF-Token':who.csrf}
+  job,operation=str(uuid4()),str(uuid4())
+  folder=m.job_path(job);folder.mkdir()
+  m.save(folder,{'id':job,'owner':self.owner,'model':'gpt-6.2-sol','slides':2,
+                 'status':'failed','phase':'refunded','operation':operation})
+  self.credits=11
+  with patch.object(m,'enqueue') as enqueue:
+   blocked=self.client.post('/api/jobs/'+job+'/retry',headers=headers)
+   self.assertEqual(blocked.status_code,402)
+   self.assertEqual(blocked.json()['detail']['required_credits'],12)
+   self.assertEqual(m.read(folder)['operation'],operation)
+   enqueue.assert_not_called()
+   self.credits=12
+   accepted=self.client.post('/api/jobs/'+job+'/retry',headers=headers)
+   self.assertEqual(accepted.status_code,200)
+   enqueue.assert_called_once_with(job)
+  updated=m.read(folder)
+  self.assertNotEqual(updated['operation'],operation)
+  self.assertEqual(updated['phase'],'reserving')
+
 if __name__=='__main__':unittest.main()

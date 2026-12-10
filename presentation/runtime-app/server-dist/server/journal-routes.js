@@ -21,8 +21,9 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,a
         length.writeUInt32BE(meta.length);
         return [length,meta,result.bytes,...previews];
     }
-    async function runJournal(job, bytes, payload, log) {
+    async function runJournal(job, token, bytes, payload, log) {
         const signal=AbortSignal.timeout(420000);
+        let finished;
         try {
             let result, recovery;
             const options={...payload,signal,standardHeadings:true,
@@ -41,19 +42,76 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,a
             let previews=[];
             try { previews=await render(result.bytes,result.manifest.slides,signal); }
             catch(error) { log.warn({id:job.id,code:error.message},'Journal preview unavailable'); }
-            const dir=generationDirectory(failureRoot,job);
+            const artifactId=token;
+            const dir=generationDirectory(failureRoot,{...job,artifactId});
             await fs.mkdir(dir,{recursive:true,mode:0o700});
             const output=path.join(dir,'journal-result.bin');
             await pipeline(Readable.from(framed(result,previews)),createWriteStream(output,{flags:'wx',mode:0o600}));
-            await repo.compareAndSaveJob(job,{...job,status:'ready',stage:'Ready',
-                journal:{...job.journal,slides:result.manifest.slides,recovery,deckArt:result.manifest.deckArt}});
+            const outputHandle=await fs.open(output,'r+');
+            try { await outputHandle.sync(); }
+            finally { await outputHandle.close(); }
+            finished={...job,artifactId,status:'ready',stage:'Ready',
+                journal:{...job.journal,slides:result.manifest.slides,recovery,deckArt:result.manifest.deckArt}};
         } catch(error) {
             const code=/^JOURNAL_[A-Z_]+$/.test(error.message)?error.message:'JOURNAL_GENERATION_FAILED';
-            await repo.compareAndSaveJob(job,{...job,status:'failed',stage:'Failed',error:code});
-            if(failureRoot)await recordPresentationFailure(failureRoot,{id:job.id,owner:job.ownerId,code,stage:'Journal export',status:'failed'},error);
-        } finally { busy=false; }
+            if(await repo.saveLeasedJob(job,{...job,status:'failed',stage:'Failed',error:code},token)&&failureRoot)
+                await recordPresentationFailure(failureRoot,{id:job.id,owner:job.ownerId,code,stage:'Journal export',status:'failed'},error);
+            return;
+        }
+        // A database disconnect during publication leaves this operation eligible for recovery.
+        if(await repo.saveLeasedJob(job,finished,token)){
+            const directory=generationDirectory(failureRoot,job);
+            await Promise.all(['journal-input.pdf','journal-request.json'].map(name=>fs.unlink(path.join(directory,name))
+                .catch(error=>{if(error.code!=='ENOENT')log.warn({id:job.id,code:error.code},'Journal source cleanup failed');})));
+        }
+    }
+    async function resumeJournal(id, log) {
+        const token=randomUUID();
+        let job,heartbeat;
+        try {
+            job=await repo.claimJob(id,token,120000,true);
+            if(!job?.journalInputSaved)return;
+            heartbeat=setInterval(()=>void repo.renewLease(id,token).catch(error=>
+                log.warn({id,code:error.code},'Journal lease heartbeat failed')),10000);
+            heartbeat.unref();
+            const directory=generationDirectory(failureRoot,job);
+            let bytes,payload;
+            try {
+                [bytes,payload]=await Promise.all([fs.readFile(path.join(directory,'journal-input.pdf')),
+                    fs.readFile(path.join(directory,'journal-request.json'),'utf8').then(JSON.parse)]);
+            } catch(error) {
+                if(error.code!=='ENOENT')throw error;
+                await repo.saveLeasedJob(job,{...job,status:'failed',stage:'Failed',error:'JOURNAL_INPUT_MISSING'},token);
+                return;
+            }
+            await runJournal(job,token,bytes,payload,log);
+        } catch(error) {
+            log.error({id,code:error.code||error.name},'Journal recovery will retry');
+        } finally {
+            clearInterval(heartbeat);
+            if(job)await repo.releaseLease(id,token).catch(error=>log.warn({id,code:error.code},'Journal lease release failed'));
+            busy=false;
+        }
     }
     if (repo) {
+        if(enabled){
+            async function reconcile(){
+                if(busy)return;
+                busy=true;
+                let pending;
+                try { pending=(await repo.recoverableJournalJobs()).find(job=>job.journalInputSaved); }
+                catch(error){app.log.warn({code:error.code},'Journal queue is temporarily unavailable');}
+                if(pending)await resumeJournal(pending.id,app.log);
+                else busy=false;
+            }
+            let timer;
+            app.addHook('onReady',async()=>{
+                timer=setInterval(()=>void reconcile(),15000);
+                timer.unref();
+                void reconcile();
+            });
+            app.addHook('onClose',async()=>clearInterval(timer));
+        }
         const config={rateLimit:{max:4,timeWindow:'1 hour'}};
         app.post('/api/journal/projects/:id/export',{preHandler:auth,bodyLimit:68*1024*1024,config},async(req,reply)=>{
             if(!enabled)return reply.code(404).send({error:'JOURNAL_DISABLED'});
@@ -61,7 +119,7 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,a
             if(!project)return reply.code(404).send({error:'PROJECT_NOT_FOUND'});
             const previous=project.latestId && await repo.job(project.latestId,req.user.id);
             if(previous && !['ready','failed','cancelled'].includes(previous.status)){
-                if(previous.journal && Date.now()-Date.parse(previous.createdAt)>480000)
+                if(previous.journal && !previous.journalInputSaved && Date.now()-Date.parse(previous.createdAt)>480000)
                     await repo.compareAndSaveJob(previous,{...previous,status:'failed',stage:'Failed',error:'JOURNAL_ANALYSIS_TIMEOUT'});
                 else if(previous.journal)return reply.code(202).send({id:previous.id});
                 else return reply.code(409).send({error:'JOURNAL_BUSY'});
@@ -74,16 +132,22 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,a
             const {name,fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,motion,presenterContext,journalRole,sourcePagesOnly}=payload;
             const job={id:randomUUID(),projectId:project.id,ownerId:project.ownerId,status:JOURNAL_BUILDING,
                 kind:'journal',stage:'Creating PowerPoint',createdAt:new Date().toISOString(),
+                journalInputSaved:true,
                 settings:{theme:'ivory',fontFamily,fontScale,density,includeSpeakerNotes,interactiveLinks,motion,model:payload.artModel,generateCoverArtwork:payload.generateCoverArtwork,journalSlideCount:payload.exactSlideCount},
                 journal:{name,presenterContext,journalRole,sourcePagesOnly}};
             busy=true;
+            const directory=generationDirectory(failureRoot,job);
             try {
+                await fs.mkdir(directory,{recursive:true,mode:0o700});
+                await fs.writeFile(path.join(directory,'journal-input.pdf'),bytes,{flag:'wx',mode:0o600,flush:true});
+                await fs.writeFile(path.join(directory,'journal-request.json'),JSON.stringify(payload),{flag:'wx',mode:0o600,flush:true});
                 if(!await repo.startJournalJob(project,job)){
+                    await fs.rm(directory,{recursive:true,force:true});
                     busy=false;
                     return reply.code(409).send({error:'JOURNAL_BUSY'});
                 }
             } catch (error) { busy=false; throw error; }
-            void runJournal(job,bytes,payload,req.log).catch(error=>req.log.error({id:job.id,code:error.message},'Journal job persistence failed'));
+            void resumeJournal(job.id,req.log);
             return reply.code(202).send({id:job.id});
         });
         app.get('/api/journal/projects/:id/job',{preHandler:auth},async(req,reply)=>{
@@ -91,7 +155,7 @@ export function registerJournalRoutes(app,{auth,enabled=false,failureRoot,repo,a
             const job=project?.latestId && await repo.job(project.latestId,req.user.id);
             if(!job?.journal)return reply.code(404).send({error:'JOURNAL_JOB_NOT_FOUND'});
             const running=journalIsBuilding(job);
-            const expired=running&&Date.now()-Date.parse(job.createdAt)>480000;
+            const expired=running&&!job.journalInputSaved&&Date.now()-Date.parse(job.createdAt)>480000;
             return reply.header('Cache-Control','private, no-store').send({id:job.id,status:expired?'failed':running?'building':job.status,
                 settings:job.settings,journal:job.journal,error:expired?'JOURNAL_ANALYSIS_TIMEOUT':job.error});
         });
