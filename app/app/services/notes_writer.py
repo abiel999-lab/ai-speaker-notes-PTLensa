@@ -16,6 +16,7 @@ _APPEND_SEPARATOR = "\n\n---\n\n"
 _REL_NS_URI = "http://schemas.openxmlformats.org/package/2006/relationships"
 _CT_NS_URI = "http://schemas.openxmlformats.org/package/2006/content-types"
 _P_NS_URI = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_DOC_REL_NS_URI = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _A_NS_URI = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _XML_NS_URI = "http://www.w3.org/XML/1998/namespace"
 
@@ -149,20 +150,22 @@ class PptxNotesWriter:
 
         with zipfile.ZipFile(input_path, "r") as original_zip:
             original_names = set(original_zip.namelist())
+            original_slide_parts = self._ordered_slide_parts(original_zip)
             replacements: dict[str, bytes] = {}
             additions: dict[str, tuple[bytes, zipfile.ZipInfo | None]] = {}
 
             # Existing notes: patch only the body placeholder text in the
             # original notesSlide XML. All other notes-page content survives.
             for number in sorted(set(desired) & existing_note_slides):
-                slide_rels = self._slide_rels_name(number)
+                slide_part = original_slide_parts[number - 1]
+                slide_rels = self._rels_name_for_part(slide_part)
                 rel_bytes = original_zip.read(slide_rels)
                 note_rel = self._find_relationship(rel_bytes, "notesSlide")
                 if note_rel is None:
                     raise RuntimeError(
                         f"Slide {number} reports notes but has no notesSlide relationship."
                     )
-                note_part = self._resolve_target(self._slide_part_name(number), note_rel[1])
+                note_part = self._resolve_target(slide_part, note_rel[1])
                 original_note_xml = original_zip.read(note_part)
                 replacements[note_part] = self._replace_notes_body(
                     original_note_xml, desired[number]
@@ -174,6 +177,7 @@ class PptxNotesWriter:
 
                 with zipfile.ZipFile(template_path, "r") as template_zip:
                     template_names = set(template_zip.namelist())
+                    template_slide_parts = self._ordered_slide_parts(template_zip)
 
                     # Add a notes master only if the original package did not
                     # have one. The original notes master is preserved when it exists.
@@ -187,6 +191,10 @@ class PptxNotesWriter:
                     )
 
                     added_part_names: set[str] = set()
+                    notes_master = original_notes_master or template_notes_master
+                    if notes_master is None:
+                        raise RuntimeError("Generated package did not contain a notes master.")
+                    notes_master_part = self._resolve_target("ppt/presentation.xml", notes_master[1])
 
                     if original_notes_master is None:
                         if template_notes_master is None:
@@ -200,9 +208,6 @@ class PptxNotesWriter:
                             )
                         )
 
-                        notes_master_part = self._resolve_target(
-                            "ppt/presentation.xml", template_notes_master[1]
-                        )
                         self._copy_part_from_template(
                             template_zip,
                             template_names,
@@ -243,60 +248,51 @@ class PptxNotesWriter:
                     # For every slide that did not previously have notes, copy
                     # the generated notesSlide and merge only its relationship
                     # into the original slide rels.
+                    note_index = 1
                     for number in sorted(new_note_slides):
-                        slide_part = self._slide_part_name(number)
-                        slide_rels = self._slide_rels_name(number)
-                        template_slide_rels = template_zip.read(slide_rels)
+                        slide_part = original_slide_parts[number - 1]
+                        slide_rels = self._rels_name_for_part(slide_part)
+                        template_slide_part = template_slide_parts[number - 1]
+                        template_slide_rels = template_zip.read(self._rels_name_for_part(template_slide_part))
                         note_rel = self._find_relationship(template_slide_rels, "notesSlide")
                         if note_rel is None:
                             raise RuntimeError(
                                 f"Generated package is missing notesSlide relationship for slide {number}."
                             )
 
-                        if slide_rels in original_names:
-                            replacements[slide_rels] = self._merge_relationship_type(
-                                original_zip.read(slide_rels),
-                                template_slide_rels,
-                                relationship_suffix="notesSlide",
-                            )
-                        else:
-                            # Extremely unusual/corrupt decks can lack a slide rels part.
-                            # Reuse the relationship part generated by python-pptx rather
-                            # than failing the whole presentation.
-                            additions[slide_rels] = (
-                                template_slide_rels,
-                                template_zip.getinfo(slide_rels),
-                            )
-                            added_part_names.add(slide_rels)
+                        template_note = self._resolve_target(template_slide_part, note_rel[1])
+                        note_dir = posixpath.dirname(template_note)
+                        while True:
+                            note_part = posixpath.join(note_dir, f"notesSlide{note_index}.xml")
+                            note_index += 1
+                            note_rels = self._rels_name_for_part(note_part)
+                            if note_part not in original_names and note_rels not in original_names:
+                                break
 
-                        note_part = self._resolve_target(slide_part, note_rel[1])
-                        if note_part not in template_names:
-                            raise RuntimeError(
-                                f"Generated package is missing required notes part: {note_part}"
-                            )
-                        repaired_note = self._replace_notes_body(
-                            template_zip.read(note_part), desired[number]
+                        slide_has_rels = slide_rels in original_names
+                        slide_rel_xml = self._merge_relationship_type(
+                            original_zip.read(slide_rels) if slide_has_rels else
+                            ET.tostring(ET.Element(f"{{{_REL_NS_URI}}}Relationships")),
+                            template_slide_rels,
+                            relationship_suffix="notesSlide",
+                            target_override=posixpath.relpath(note_part, posixpath.dirname(slide_part)),
                         )
-                        if note_part in original_names:
-                            # Orphan/colliding notes parts are replaced only when attaching
-                            # them to this slide. This is preferable to aborting a valid job.
-                            replacements[note_part] = repaired_note
+                        if slide_has_rels:
+                            replacements[slide_rels] = slide_rel_xml
                         else:
-                            additions[note_part] = (
-                                repaired_note,
-                                template_zip.getinfo(note_part),
-                            )
+                            additions[slide_rels] = (slide_rel_xml, None)
+
+                        repaired_note = self._replace_notes_body(template_zip.read(template_note), desired[number])
+                        additions[note_part] = (repaired_note, None)
                         added_part_names.add(note_part)
 
-                        note_rels = self._rels_name_for_part(note_part)
-                        if note_rels in template_names:
-                            self._copy_part_from_template(
-                                template_zip,
-                                template_names,
-                                note_rels,
-                                original_names,
-                                additions,
-                            )
+                        note_rel_root = ET.fromstring(template_zip.read(self._rels_name_for_part(template_note)))
+                        relationship_targets = {"slide": slide_part, "notesMaster": notes_master_part}
+                        for item in note_rel_root.findall("r:Relationship", _REL_NS):
+                            target = relationship_targets.get(item.get("Type", "").rsplit("/", 1)[-1])
+                            if target is not None:
+                                item.set("Target", posixpath.relpath(target, note_dir))
+                        additions[note_rels] = (ET.tostring(note_rel_root, encoding="utf-8", xml_declaration=True), None)
 
                     # Merge only content-type declarations required by parts
                     # that are genuinely new in the final package.
@@ -323,13 +319,19 @@ class PptxNotesWriter:
 
         working.replace(output_path)
 
-    @staticmethod
-    def _slide_part_name(number: int) -> str:
-        return f"ppt/slides/slide{number}.xml"
-
-    @staticmethod
-    def _slide_rels_name(number: int) -> str:
-        return f"ppt/slides/_rels/slide{number}.xml.rels"
+    @classmethod
+    def _ordered_slide_parts(cls, package: zipfile.ZipFile) -> list[str]:
+        presentation = "ppt/presentation.xml"
+        root = ET.fromstring(package.read(presentation))
+        rels = ET.fromstring(package.read(cls._rels_name_for_part(presentation)))
+        parts = {
+            item.attrib["Id"]: cls._resolve_target(presentation, item.attrib["Target"])
+            for item in rels.findall("r:Relationship", _REL_NS)
+            if item.attrib.get("Type", "").rsplit("/", 1)[-1] == "slide"
+            and item.attrib.get("TargetMode") != "External"
+        }
+        return [parts[item.attrib[f"{{{_DOC_REL_NS_URI}}}id"]]
+                for item in root.findall("p:sldIdLst/p:sldId", _P_NS)]
 
     @staticmethod
     def _rels_name_for_part(part_name: str) -> str:
@@ -371,6 +373,7 @@ class PptxNotesWriter:
         template: bytes,
         *,
         relationship_suffix: str,
+        target_override: str | None = None,
     ) -> bytes:
         original_root = ET.fromstring(original)
         template_root = ET.fromstring(template)
@@ -399,6 +402,8 @@ class PptxNotesWriter:
 
         attrib = dict(template_rel.attrib)
         attrib["Id"] = rel_id
+        if target_override is not None:
+            attrib["Target"] = target_override
         ET.SubElement(original_root, f"{{{_REL_NS_URI}}}Relationship", attrib)
         return ET.tostring(original_root, encoding="utf-8", xml_declaration=True)
 
