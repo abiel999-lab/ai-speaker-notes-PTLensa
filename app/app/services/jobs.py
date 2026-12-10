@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.services.job_failure_events import record_failure
 
 import logging
+import hashlib
 import threading
 import time
 import traceback
@@ -65,7 +66,7 @@ class JobProcessor:
             if job.status == JobStatus.processing and not resume_interrupted:
                 logger.info("already_processing_job_run_ignored job_id=%s", job_id)
                 return
-            runnable = {JobStatus.queued, JobStatus.processing} if resume_interrupted else {JobStatus.queued, JobStatus.failed}
+            runnable = {JobStatus.queued, JobStatus.processing} if resume_interrupted else {JobStatus.queued}
             if job.status not in runnable:
                 logger.warning("job_not_runnable job_id=%s status=%s", job_id, job.status)
                 return
@@ -237,7 +238,7 @@ class JobProcessor:
             recovered = None
             if not isinstance(exc, (AICostGuardrailError, AIInputGuardrailError)):
                 try:
-                    recovery_path = Path(job.input_path).parent / 'recovered-with-notes.pptx'
+                    recovery_path = Path(job.input_path).parent / f"recovered-with-notes-{job.attempt_count}.pptx"
                     recovered = self.pipeline.recover_notes(Path(job.input_path), recovery_path, job.options)
                 except Exception:
                     logger.warning('notes_recovery_failed job_id=%s', job_id)
@@ -252,9 +253,8 @@ class JobProcessor:
                 and job.credit_reservation_key
                 and not job.credit_refunded
             ):
-                refund_key = (
-                    f"slide-refund:{job.id}:attempt-{job.attempt_count}"
-                )
+                reservation_digest = hashlib.sha256(job.credit_reservation_key.encode()).hexdigest()
+                refund_key = f"slide-refund:{reservation_digest}"
 
                 try:
                     self.entitlements.refund_slide_credits(
@@ -286,9 +286,8 @@ class JobProcessor:
                     )
 
             if recovered is not None:
-                job.status = JobStatus.completed
-                job.error = None
-                job.output_path = str(recovery_path)
+                job.recovery_path = str(recovery_path)
+                job.output_path = None
                 for field in ('provider', 'slide_count', 'target_slide_count', 'remaining_unprocessed_slides', 'preview_limited',
                               'existing_notes_count', 'generated_notes_count', 'preserved_existing_notes_count',
                               'resumed_slide_count', 'warnings'):

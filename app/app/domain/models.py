@@ -281,6 +281,7 @@ class JobRecord(BaseModel):
     options: GenerationOptions
     input_path: str
     output_path: str | None = None
+    recovery_path: str | None = None
     error: str | None = None
     existing_notes_count: int = 0
     generated_notes_count: int = 0
@@ -322,6 +323,10 @@ class JobRecord(BaseModel):
     def touch(self) -> None:
         self.updated_at = datetime.now(UTC)
 
+    @property
+    def recovery_artifact(self) -> str | None:
+        return self.recovery_path or (self.output_path if self.provider == "source-recovery" else None)
+
 
 class JobPublic(BaseModel):
     can_verify_email: bool = False
@@ -336,6 +341,7 @@ class JobPublic(BaseModel):
     message: str
     error: str | None = None
     download_url: str | None = None
+    recovery_download_url: str | None = None
     notes_mode: NotesMode
     engine: GenerationEngine
     existing_notes_count: int = 0
@@ -371,8 +377,12 @@ class JobPublic(BaseModel):
             and job.message == "Waiting for additional AI Slide Credits."
         )
         download_url = None
-        if job.status == JobStatus.completed and job.output_path:
+        public_status = job.status
+        if job.status == JobStatus.completed and job.provider == "source-recovery":
+            public_status = JobStatus.failed
+        if public_status == JobStatus.completed and job.output_path:
             download_url = f"/api/v1/jobs/{job.id}/download"
+        recovery_url = f"/api/v1/jobs/{job.id}/download?artifact=recovery" if job.recovery_artifact else None
         messages = {
             JobStatus.queued: "Waiting to process your presentation.",
             JobStatus.processing: "Preparing speaker notes for your presentation.",
@@ -380,7 +390,7 @@ class JobPublic(BaseModel):
             JobStatus.failed: "Processing could not finish.",
         }
         error = None
-        if job.status == JobStatus.failed:
+        if public_status == JobStatus.failed:
             error = (
                 "Processing could not finish. Retry this saved job to reuse completed notes. "
                 "Contact Support if it fails again."
@@ -394,21 +404,26 @@ class JobPublic(BaseModel):
                 error = "Try a smaller deck or adjust the generation settings."
             if job.credit_refunded:
                 error += " Reserved AI Credits were restored."
+            if recovery_url:
+                error = "A recovery copy is available to download. Retry the saved job to finish its AI notes." + (
+                    " Reserved AI Credits were restored." if job.credit_refunded else ""
+                )
         if waiting_for_credits:
             messages[JobStatus.failed] = "Waiting for AI Credits"
             error = f"This saved presentation needs {job.credit_required} AI Credits to start."
         return cls(
             id=job.id,
-            status=job.status,
+            status=public_status,
             waiting_for_credits=waiting_for_credits,
             original_filename=job.original_filename,
             created_at=job.created_at,
             updated_at=job.updated_at,
             progress_current=job.progress_current,
             progress_total=job.progress_total,
-            message=messages.get(job.status, "Check the status of your presentation."),
+            message=messages.get(public_status, "Check the status of your presentation."),
             error=error,
             download_url=download_url,
+            recovery_download_url=recovery_url,
             notes_mode=job.options.notes_mode,
             engine=job.options.engine,
             existing_notes_count=job.existing_notes_count,

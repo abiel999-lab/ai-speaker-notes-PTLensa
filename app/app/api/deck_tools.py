@@ -27,7 +27,7 @@ from app.core.model_policy import PRO_MODELS, credits_for_slides
 from app.core.security import UploadValidationError, validate_pptx_package
 from app.domain.models import Language, OpenAIModel, PresentationDeck
 from app.services.chat import JobChatService
-from app.services.deck_ai import DeckAIError
+from app.services.deck_ai import DeckAIError, DeckAITransientError
 from app.services import deck_tasks
 from app.services.deck_update import update_deck
 from app.services.document_extract import DocumentError
@@ -260,6 +260,7 @@ Tool = Literal["qa", "fix", "update"]
 FixMode = Literal["improve", "format", "repair"]
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deck-tools")
 _scheduled = Lock()
+_AI_RETRY_DELAYS = (15, 60)
 
 
 def task_usage_key(path):
@@ -267,7 +268,7 @@ def task_usage_key(path):
 
 
 def public_task(record):
-    private = {"failure", "usage", "attempts", "resumable", "submitted"}
+    private = {"failure", "usage", "attempts", "resumable", "submitted", "retry_at"}
     return {key: value for key, value in record.items() if key not in private}
 
 
@@ -552,6 +553,10 @@ def finish_task(state, owner: str, path: Path, record: dict, options: dict) -> N
         if record.get("output_validated"):
             logger.warning("deck_preview_skipped id=%s type=%s", record["id"], type(exc).__name__)
             return
+        if isinstance(exc, DeckAITransientError) and record["attempts"] <= len(_AI_RETRY_DELAYS):
+            record["retry_at"] = time.time() + _AI_RETRY_DELAYS[record["attempts"] - 1]
+            save_progress(path, record, "AI is temporarily unavailable. This saved job will retry automatically.")
+            return
         category = "INTERNAL_ERROR"
         http_status = None
         if isinstance(exc, HTTPException):
@@ -586,6 +591,7 @@ def run_task(state, path, record):
         record["message"] = "PowerPoint recovered. Preview may be unavailable."
     elif "failure" not in record:
         record.pop("output_validated", None)
+        record.pop("retry_at", None)
         if record.get("attempts", 0) >= deck_tasks.MAX_ATTEMPTS:
             record.update(error="The job was interrupted several times. Submit it again to retry.",
                           failure={"category": "INTERRUPTED", "stage": "recovery"})
@@ -593,6 +599,8 @@ def run_task(state, path, record):
             record["attempts"] = record.get("attempts", 0) + 1
             save_progress(path, record, "Resuming your job…" if record["attempts"] > 1 else "Starting your job…")
             finish_task(state, owner, path, record, options)
+            if record.get("retry_at") is not None:
+                return
     if "failure" in record:
         key = task_usage_key(path)
         if record.get("usage") == "slides":
@@ -631,6 +639,8 @@ def schedule_deck_tasks(state):
                 if not acquired:
                     return
                 for path, record in deck_tasks.pending(root):
+                    if record.get("retry_at", 0) > time.time():
+                        continue
                     try:
                         run_task(state, path, record)
                     except Exception:
@@ -735,7 +745,8 @@ def start_task(
                 raise HTTPException(409, "This job identifier is already in use.")
             return public_task(existing)
         if len(deck_tasks.pending(root)) >= deck_tasks.QUEUE_LIMIT:
-            raise HTTPException(429, "The deck queue is full. Try again shortly.")
+            raise HTTPException(429, "The deck queue is full. Try again after a job finishes.",
+                                headers={"Retry-After": "5"})
         if job_id is not None:
             options["context"] = qa_context(request, job_id=job_id)
         stage_task(request, path, record, options, file, attachment)
@@ -829,6 +840,7 @@ def deck_preview(request: Request, kind: Literal["fix", "update"], task_id: UUID
 
 
 @router.get("/{kind}/jobs/{task_id}/download")
+@router.head("/{kind}/jobs/{task_id}/download", include_in_schema=False)
 def task_download(request: Request, kind: Tool, task_id: UUID):
     path, record = owned_task(request, kind, task_id)
     if kind == "qa":
@@ -854,4 +866,4 @@ def task_download(request: Request, kind: Tool, task_id: UUID):
         record.get("mode"), "formatted",
     ) if kind == "fix" else "updated"
     return FileResponse(output, media_type=PPTX_TYPE, filename=f"{filename}-{suffix}.pptx",
-                        headers={"Cache-Control": "private, no-store"})
+                        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"})

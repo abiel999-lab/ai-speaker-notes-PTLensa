@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from app.core.database import DatabaseManager, JobRow
 from app.core.job_store import JobNotFoundError
@@ -80,6 +80,14 @@ class PostgresJobStore:
             return list(session.scalars(select(JobRow.id).where(
                 JobRow.status.in_((JobStatus.queued.value, JobStatus.processing.value)),
             ).order_by(JobRow.created_at, JobRow.id)))
+
+    def active_job_counts(self, owner: str | None) -> tuple[int, int]:
+        with self.db.session() as session:
+            owned, total = session.execute(select(
+                func.count().filter(JobRow.owner == owner) if owner is not None else func.count(),
+                func.count(),
+            ).where(JobRow.status.in_((JobStatus.queued.value, JobStatus.processing.value)))).one()
+        return owned, total
 
     @contextmanager
     def execution_lock(self, job_id: str):

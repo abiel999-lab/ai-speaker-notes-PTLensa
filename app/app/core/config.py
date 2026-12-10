@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     job_retention_hours: int = Field(default=24, ge=1, le=720)
     max_concurrent_jobs: int = Field(default=2, ge=1, le=16)
     max_active_jobs_per_user: int = Field(default=2, ge=1, le=20)
+    max_active_notes_jobs: int = Field(default=16, ge=1, le=100)
 
     # Internal subscription/entitlement engine. These are starter defaults and are
     # intentionally configurable so pricing can be tuned without a code change.

@@ -7,7 +7,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.domain.models import JobRecord
+from app.domain.models import JobRecord, JobStatus
 
 
 class JobNotFoundError(KeyError):
@@ -71,6 +71,18 @@ class FileJobStore:
         if not path.exists():
             raise JobNotFoundError(job_id)
         shutil.rmtree(path)
+
+    def active_job_counts(self, owner: str | None) -> tuple[int, int]:
+        owned = total = 0
+        for record in self.base_dir.glob("*/job.json"):
+            try:
+                job = self.get(record.parent.name)
+            except (JobNotFoundError, ValueError):
+                continue
+            if job.status in {JobStatus.queued, JobStatus.processing}:
+                total += 1
+                owned += owner is None or job.owner == owner
+        return owned, total
 
     def recover_interrupted(self) -> int:
         """Mark queued/processing jobs as retryable after an unclean server restart."""

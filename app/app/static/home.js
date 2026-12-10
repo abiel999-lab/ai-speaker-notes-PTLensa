@@ -266,8 +266,10 @@
         document.querySelector('#home-job-remaining').textContent=String(job.remaining_unprocessed_slides||0);
         const download=document.querySelector('#home-download');
         download.href=job.download_url||`/api/v1/jobs/${job.id}/download`;
+        download.textContent='Download PPTX';
         const unlock=document.querySelector('#home-unlock');
         unlock.href=`/pricing?job=${encodeURIComponent(job.id)}`;
+        unlock.textContent='Unlock full presentation →';
         if(Number(job.remaining_unprocessed_slides||0)<=0){
           unlock.textContent='Open workspace →'; unlock.href='/app';
         }
@@ -275,7 +277,21 @@
         sessionStorage.setItem('notepreso.lastPreviewJob',job.id);
         return;
       }
-      if(job.status==='failed'){ setHomeBusy(false); throw new Error(job.error||'Processing could not finish.'); }
+      if(job.status==='failed'){
+        setHomeBusy(false);
+        if(job.recovery_download_url){
+          const download=document.querySelector('#home-download');
+          download.href=job.recovery_download_url;
+          download.textContent='Download recovery copy';
+          const workspace=document.querySelector('#home-unlock');
+          workspace.href='/app';
+          workspace.textContent='Retry saved job in workspace';
+          document.querySelector('#home-job-actions').classList.remove('hidden');
+          setJobProgress('Recovery copy ready',job.original_filename,job.error);
+          return;
+        }
+        throw new Error(job.error||'Processing could not finish.');
+      }
       await sleep(900);
     }
   }

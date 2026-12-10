@@ -8,8 +8,10 @@ import secrets
 import shutil
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile, status, Query
@@ -18,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import require_identity, verify_csrf
 from app.core.entitlements import PlanLimitError
+from app.core.execution_lock import execution_lock
 from app.core.job_store import JobNotFoundError
 from app.core.security import UploadValidationError
 from app.services.ppt_normalizer import (
@@ -45,6 +48,26 @@ health_router = APIRouter()
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
 _powerpoint_import_slots = BoundedSemaphore(2)
+
+
+@contextmanager
+def _notes_admission(request: Request):
+    # Hold through the capacity check, billing and durable enqueue. Upload and
+    # normalization happen before this lock, and the worker runs after release.
+    path = request.app.state.store.base_dir / ".notes-admission.lock"
+    with execution_lock(path) as acquired:
+        if not acquired:
+            raise HTTPException(429, "NotePreso is accepting another job. Try again shortly.",
+                                headers={"Retry-After": "2"})
+        yield
+
+
+def _check_notes_capacity(request: Request, owner: str) -> None:
+    settings = request.app.state.settings
+    owned, total = request.app.state.store.active_job_counts(owner if settings.auth_enabled else None)
+    if owned >= settings.max_active_jobs_per_user or total >= settings.max_active_notes_jobs:
+        raise HTTPException(429, "The Speaker Notes queue is full. Try again when a job finishes.",
+                            headers={"Retry-After": "5"})
 
 
 def _prepare_speaker_deck(request: Request, source: Path, target: Path):
@@ -284,8 +307,6 @@ async def create_job(
         finally:
             await reference_document.close()
     settings = request.app.state.settings
-    processor = request.app.state.processor
-
     try:
         request.app.state.entitlements.check_presentation(
             identity.owner_key,
@@ -294,18 +315,7 @@ async def create_job(
     except PlanLimitError as exc:
         raise HTTPException(status_code=402, detail=exc.public_detail()) from exc
 
-    active = [
-        job for job in store.list_recent(limit=100, owner=identity.owner_key if settings.auth_enabled else None)
-        if job.status in {JobStatus.queued, JobStatus.processing}
-    ]
-    if len(active) >= settings.max_active_jobs_per_user:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Too many active jobs ({len(active)}). Wait for one to finish before starting another; "
-                f"limit is {settings.max_active_jobs_per_user}."
-            ),
-        )
+    _check_notes_capacity(request, identity.owner_key)
 
     if engine == GenerationEngine.openai:
         if not settings.openai_configured:
@@ -379,8 +389,32 @@ async def create_job(
         await file.close()
 
     eligible_slide_count = _billable_slide_count(parsed_deck, notes_mode)
+    options = GenerationOptions(
+        language=language, audience=audience, depth=depth, note_length=note_length,
+        custom_word_limit=custom_word_limit, custom_instructions=custom_instructions,
+        reference_context=reference_context, reference_name=reference_name,
+        notes_mode=notes_mode, engine=engine, model=model, use_vision=use_vision,
+    )
+    try:
+        with _notes_admission(request):
+            _check_notes_capacity(request, identity.owner_key)
+            return _accept_prepared_notes(request, background_tasks, identity.owner_key, job_id,
+                                          filename, input_path, eligible_slide_count, options)
+    except HTTPException as exc:
+        if exc.status_code == 429:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        raise
 
-    plan_snapshot = request.app.state.entitlements.account_snapshot(identity.owner_key)
+
+def _accept_prepared_notes(request, background_tasks, owner, job_id, filename, input_path,
+                           eligible_slide_count, options):
+    store = request.app.state.store
+    processor = request.app.state.processor
+    settings = request.app.state.settings
+    job_dir = input_path.parent
+    model, engine, notes_mode, use_vision = options.model, options.engine, options.notes_mode, options.use_vision
+
+    plan_snapshot = request.app.state.entitlements.account_snapshot(owner)
     plan_code = str(plan_snapshot.get("plan") or "free")
 
     if plan_code == "free" and model in (OpenAIModel.gpt_6_1_terra, OpenAIModel.gpt_6_2_sol):
@@ -397,7 +431,7 @@ async def create_job(
         if plan_code == "free":
             # All Free accounts share the same weekly, per-account quota.
             plan_snapshot = request.app.state.entitlements.reserve_presentation(
-                identity.owner_key,
+                owner,
                 use_vision=use_vision,
                 job_id=job_id,
             )
@@ -410,7 +444,7 @@ async def create_job(
                 credit_reservation_key = f"slide-reserve:{job_id}:initial"
 
                 credit_result = request.app.state.entitlements.reserve_slide_credits(
-                    identity.owner_key,
+                    owner,
                     credits=credit_required,
                     job_id=job_id,
                     idempotency_key=credit_reservation_key,
@@ -448,27 +482,11 @@ async def create_job(
         else:
             message = str(detail)
 
-        pending_options = GenerationOptions(
-            language=language,
-            audience=audience,
-            depth=depth,
-            note_length=note_length,
-            custom_word_limit=custom_word_limit,
-            custom_instructions=custom_instructions,
-            reference_context=reference_context,
-            reference_name=reference_name,
-            notes_mode=notes_mode,
-            engine=engine,
-            model=model,
-            use_vision=use_vision,
-            target_slide_limit=None,
-        )
-
         pending_job = JobRecord(
             id=job_id,
             original_filename=filename,
-            owner=identity.owner_key,
-            options=pending_options,
+            owner=owner,
+            options=options,
             input_path=str(input_path),
             status=JobStatus.failed,
             message="Waiting for additional AI Slide Credits.",
@@ -491,7 +509,7 @@ async def create_job(
             try:
                 request.app.state.db.audit(
                     "job_waiting_for_credits",
-                    owner=identity.owner_key,
+                    owner=owner,
                     resource_type="presentation_job",
                     resource_id=job_id,
                     metadata={
@@ -524,25 +542,11 @@ async def create_job(
             detail=pending_detail,
         ) from exc
 
-    options = GenerationOptions(
-        language=language,
-        audience=audience,
-        depth=depth,
-        note_length=note_length,
-        custom_word_limit=custom_word_limit,
-        custom_instructions=custom_instructions,
-            reference_context=reference_context,
-            reference_name=reference_name,
-        notes_mode=notes_mode,
-        engine=engine,
-        model=model,
-        use_vision=use_vision,
-        target_slide_limit=preview_slide_limit,
-    )
+    options = options.model_copy(update={"target_slide_limit": preview_slide_limit})
     job = JobRecord(
         id=job_id,
         original_filename=filename,
-        owner=identity.owner_key,
+        owner=owner,
         options=options,
         input_path=str(input_path),
         credit_required=credit_required,
@@ -554,10 +558,35 @@ async def create_job(
     )
     try:
         store.save(job)
+    except Exception:
+        if credit_reservation_key:
+            try:
+                request.app.state.entitlements.refund_slide_credits(
+                    owner,
+                    reservation_key=credit_reservation_key,
+                    idempotency_key=f"slide-refund:{job_id}:prequeue",
+                    metadata={"reason": "job_queue_setup_failed"},
+                )
+            except Exception:
+                # Preserve the original queue/setup exception. The immutable
+                # ledger/idempotency key still allows reconciliation later.
+                pass
+
+        request.app.state.entitlements.release_presentation(
+            owner,
+            use_vision=use_vision,
+            plan=str(plan_snapshot.get("plan") or "free"),
+            job_id=job_id,
+        )
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+
+    background_tasks.add_task(processor.run, job_id)
+    try:
         if request.app.state.db is not None:
             request.app.state.db.audit(
                 "job_created",
-                owner=identity.owner_key,
+                owner=owner,
                 resource_type="presentation_job",
                 resource_id=job_id,
                 metadata={
@@ -573,30 +602,9 @@ async def create_job(
                     "credit_topup_used": credit_topup_used,
                 },
             )
-        background_tasks.add_task(processor.run, job_id)
-        return JobPublic.from_record(store.get(job_id))
     except Exception:
-        if credit_reservation_key:
-            try:
-                request.app.state.entitlements.refund_slide_credits(
-                    identity.owner_key,
-                    reservation_key=credit_reservation_key,
-                    idempotency_key=f"slide-refund:{job_id}:prequeue",
-                    metadata={"reason": "job_queue_setup_failed"},
-                )
-            except Exception:
-                # Preserve the original queue/setup exception. The immutable
-                # ledger/idempotency key still allows reconciliation later.
-                pass
-
-        request.app.state.entitlements.release_presentation(
-            identity.owner_key,
-            use_vision=use_vision,
-            plan=str(plan_snapshot.get("plan") or "free"),
-            job_id=job_id,
-        )
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise
+        pass
+    return JobPublic.from_record(job)
 
 
 @router.post("/jobs/{job_id}/continue", status_code=status.HTTP_202_ACCEPTED, response_model=JobPublic)
@@ -608,6 +616,11 @@ def continue_preview_job(
     """Continue a free-preview job after the owner has active Pro access."""
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
+    with _notes_admission(request):
+        return _continue_preview(request, background_tasks, job_id, identity)
+
+
+def _continue_preview(request, background_tasks, job_id, identity):
     job_key = str(job_id)
     store = request.app.state.store
     processor = request.app.state.processor
@@ -636,7 +649,7 @@ def continue_preview_job(
             detail="This presentation is still processing.",
         )
 
-    if job.status != JobStatus.completed:
+    if job.status != JobStatus.completed or job.provider == "source-recovery":
         raise HTTPException(
             status_code=409,
             detail=(
@@ -645,6 +658,7 @@ def continue_preview_job(
             ),
         )
 
+    _check_notes_capacity(request, identity.owner_key)
     remaining_slides = int(job.remaining_unprocessed_slides or 0)
     remaining_credits = credits_for_slides(job.options.model, remaining_slides)
 
@@ -730,22 +744,6 @@ def continue_preview_job(
     try:
         store.save(job)
 
-        if request.app.state.db is not None:
-            request.app.state.db.audit(
-                "preview_continued_after_upgrade",
-                owner=identity.owner_key,
-                resource_type="presentation_job",
-                resource_id=job_key,
-                metadata={
-                    "credit_required": remaining_credits,
-                    "credit_monthly_used": job.credit_monthly_used,
-                    "credit_topup_used": job.credit_topup_used,
-                    "reservation_phase": "continue_after_free_preview",
-                },
-            )
-
-        background_tasks.add_task(processor.run, job_key)
-
     except Exception:
         refund_key = (
             f"slide-refund:{job_key}:continue-prequeue:"
@@ -793,7 +791,24 @@ def continue_preview_job(
 
         raise
 
-    return JobPublic.from_record(store.get(job_key))
+    background_tasks.add_task(processor.run, job_key)
+    try:
+        if request.app.state.db is not None:
+            request.app.state.db.audit(
+                "preview_continued_after_upgrade",
+                owner=identity.owner_key,
+                resource_type="presentation_job",
+                resource_id=job_key,
+                metadata={
+                    "credit_required": remaining_credits,
+                    "credit_monthly_used": job.credit_monthly_used,
+                    "credit_topup_used": job.credit_topup_used,
+                    "reservation_phase": "continue_after_free_preview",
+                },
+            )
+    except Exception:
+        pass
+    return JobPublic.from_record(job)
 
 
 @router.post("/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED, response_model=JobPublic)
@@ -805,6 +820,11 @@ def retry_job(
     """Retry a failed job while preserving recoverable AI checkpoints."""
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
+    with _notes_admission(request):
+        return _retry_saved_notes(request, background_tasks, job_id, identity)
+
+
+def _retry_saved_notes(request, background_tasks, job_id, identity):
     job_key = str(job_id)
     store = request.app.state.store
     processor = request.app.state.processor
@@ -815,12 +835,13 @@ def retry_job(
     if request.app.state.settings.auth_enabled and job.owner != identity.owner_key:
         raise HTTPException(status_code=404, detail="Job not found.")
 
-    if job.status == JobStatus.completed:
+    if job.status == JobStatus.completed and job.provider != "source-recovery":
         raise HTTPException(status_code=409, detail="Completed jobs do not need retrying.")
-    if job.status == JobStatus.processing:
-        raise HTTPException(status_code=409, detail="Job is still processing.")
-    if job.status != JobStatus.failed:
+    if job.status in {JobStatus.queued, JobStatus.processing}:
+        return JobPublic.from_record(job)
+    if job.status != JobStatus.failed and job.provider != "source-recovery":
         raise HTTPException(status_code=409, detail="Only failed jobs can be retried.")
+    _check_notes_capacity(request, identity.owner_key)
 
     new_reservation_key = None
 
@@ -855,8 +876,10 @@ def retry_job(
         # credit_refunded remains False and the existing reservation is reused
         # instead of charging twice.
         if job.credit_refunded or not job.credit_reservation_key:
+            previous = job.credit_reservation_key
+            next_phase = f":after-{hashlib.sha256(previous.encode()).hexdigest()[:12]}" if previous else ""
             new_reservation_key = (
-                f"slide-reserve:{job_key}:retry-{job.attempt_count + 1}"
+                f"slide-reserve:{job_key}:retry-{job.attempt_count + 1}{next_phase}"
             )
 
             try:
@@ -895,6 +918,7 @@ def retry_job(
         "Queued for retry; compatible AI checkpoint data will be reused."
     )
     job.error = None
+    job.recovery_path = job.recovery_artifact
     job.output_path = None
 
     try:
@@ -906,10 +930,7 @@ def retry_job(
         # untouched because no new debit happened in this request.
         if new_reservation_key:
             try:
-                refund_key = (
-                    f"slide-refund:{job_key}:retry-prequeue-"
-                    f"{job.attempt_count + 1}"
-                )
+                refund_key = f"slide-refund:{hashlib.sha256(new_reservation_key.encode()).hexdigest()}"
 
                 request.app.state.entitlements.refund_slide_credits(
                     identity.owner_key,
@@ -948,10 +969,11 @@ def list_jobs(request: Request, limit: int = 20) -> list[JobPublic]:
 def delete_job(request: Request, job_id: UUID):
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
-    job = _owned_job(request, str(job_id))
-    if job.status == JobStatus.processing:
-        raise HTTPException(status_code=409, detail="A running job cannot be deleted. Wait for it to finish first.")
-    request.app.state.store.delete(str(job_id))
+    with _notes_admission(request):
+        job = _owned_job(request, str(job_id))
+        if job.status in {JobStatus.queued, JobStatus.processing}:
+            raise HTTPException(status_code=409, detail="Wait for the queued or running job to finish before deleting it.")
+        request.app.state.store.delete(str(job_id))
     if request.app.state.db is not None:
         request.app.state.db.audit(
             "job_deleted", owner=identity.owner_key, resource_type="presentation_job", resource_id=str(job_id)
@@ -1159,29 +1181,35 @@ def notes_preview(
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-@router.get("/jobs/{job_id}/download")
-def download_job(request: Request, job_id: UUID) -> FileResponse:
+@router.api_route("/jobs/{job_id}/download", methods=["GET", "HEAD"])
+def download_job(request: Request, job_id: UUID, artifact: Literal["result", "recovery"] = "result") -> FileResponse:
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request)
     job = _owned_job(request, str(job_id))
 
-    if not job.output_path or job.status.value != "completed":
+    recovery = artifact == "recovery" or (job.provider == "source-recovery" and job.status == JobStatus.completed)
+    path = job.recovery_artifact if recovery else (job.output_path if job.status == JobStatus.completed else None)
+    if not path:
         raise HTTPException(status_code=409, detail="Output is not ready yet.")
 
-    output_path = Path(job.output_path)
-    if not output_path.exists():
+    output_path = Path(path)
+    if not output_path.is_file():
         raise HTTPException(status_code=410, detail="Output file has expired or is unavailable.")
 
     stem = Path(job.original_filename).stem[:80] or "presentation"
-    suffix = "-with-speaker-notes"
+    suffix = "-recovery-with-speaker-notes" if recovery else "-with-speaker-notes"
     while stem.lower().endswith(suffix):
         stem = stem[: -len(suffix)]
-    if request.app.state.db is not None:
-        request.app.state.db.audit(
-            "job_downloaded", owner=identity.owner_key, resource_type="presentation_job", resource_id=str(job_id)
-        )
+    if request.app.state.db is not None and request.method == "GET" and not request.headers.get("range"):
+        try:
+            request.app.state.db.audit(
+                "job_downloaded", owner=identity.owner_key, resource_type="presentation_job", resource_id=str(job_id)
+            )
+        except Exception:
+            pass
     return FileResponse(
         output_path,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         filename=f"{stem or 'presentation'}{suffix}.pptx",
+        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
     )

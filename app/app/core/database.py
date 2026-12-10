@@ -1434,6 +1434,17 @@ class DatabaseManager:
             if reservation.event_type != "slide_reservation":
                 raise ValueError("Referenced ledger event is not a slide reservation.")
 
+            # Repair/retry can reach this same reservation through a different
+            # caller key after a crash. The reservation itself is refundable once.
+            prior_refund = session.scalar(select(CreditLedgerRow.id).where(
+                CreditLedgerRow.owner == owner,
+                CreditLedgerRow.job_id == reservation.job_id,
+                CreditLedgerRow.event_type == "slide_refund",
+                CreditLedgerRow.metadata_json["reservation_key"].as_string() == reservation_key,
+            ).limit(1))
+            if prior_refund is not None:
+                return {"applied": False, "wallet": self._credit_wallet_dict(wallet)}
+
             reserved_monthly = max(0, -int(reservation.monthly_delta))
             topup_refund = max(0, -int(reservation.topup_delta))
 

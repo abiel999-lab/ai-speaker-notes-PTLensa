@@ -220,6 +220,37 @@ def test_deck_queue_caps_pending_work_and_drains_fifo(service, presentation, mon
     assert quota.used == len(submitted)
 
 
+def test_deck_ai_timeout_retries_same_saved_job_and_reservation(service, presentation, monkeypatch):
+    client, headers, app, model, quota = service
+    task_id = uuid4()
+    url = f"/api/v1/deck-tools/qa/jobs/{task_id}"
+    path = deck_tasks.task_path(app.state.settings.storage_dir, "alice", task_id)
+    model.answers = [{"items": [{"question": "What were sales?", "answer": "12 units", "slides": [1]}]}]
+    create = model.create
+    attempts = []
+
+    def timeout_then_complete(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) <= 2:
+            raise TimeoutError("Fixture AI timeout")
+        return create(**kwargs)
+
+    monkeypatch.setattr(model, "create", timeout_then_complete)
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "schedule_deck_tasks", lambda _: None)
+        assert client.post(url, headers=headers, files=files_for(presentation)).status_code == 202
+        api.run_task(app.state, path, deck_tasks.read(path))
+        saved = deck_tasks.read(path)
+        assert saved["status"] == "processing" and saved["retry_at"] > 0
+        assert quota.used == 1 and (path / "input.pptx").is_file()
+        saved["retry_at"] = 0
+        deck_tasks.save(path, saved)
+    api.schedule_deck_tasks(app.state)
+    assert wait_for_job(client, url)["status"] == "completed"
+    assert "12 units" in client.get(url + "/download").text
+    assert quota.used == 1 and len(attempts) == 3
+
+
 @pytest.mark.parametrize("mode", ["general", "rag"])
 def test_chat_interrupt_releases_reserved_turn_and_can_answer_again(tmp_path, presentation, mode):
     db = DatabaseManager(f"sqlite:///{(tmp_path / 'test.sqlite').as_posix()}")

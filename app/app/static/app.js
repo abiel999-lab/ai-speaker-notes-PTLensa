@@ -123,13 +123,21 @@ async function poll(jobId,{awaitAcceptance=false}={}){
     const pct=job.status==='completed'?100:window.notePresoSlideProgress(job)?.percent??5;progressBar.style.width=`${Math.max(5,pct)}%`;
     if(job.status==='completed'){
       sessionStorage.removeItem('np.activeNotesJob');
-      retry.classList.add('hidden');renderResult(job);window.NotePresoNotes?.show(job,document.querySelector('#status'));download.href=job.download_url;download.classList.remove('hidden');chatResult.href=`/chat?job=${job.id}`;chatResult.classList.remove('hidden');if(job.preview_limited&&Number(job.remaining_unprocessed_slides||0)>0){upgradeResult.href=`/pricing?job=${job.id}`;upgradeResult.textContent=`Unlock ${job.remaining_unprocessed_slides} remaining slide${Number(job.remaining_unprocessed_slides)===1?'':'s'}`;upgradeResult.classList.remove('hidden');sessionStorage.setItem('notepreso.pendingJob',job.id);}else{upgradeResult.classList.add('hidden');}setNotesBusy(false);await loadHistory();return;
+      retry.classList.add('hidden');renderResult(job);window.NotePresoNotes?.show(job,document.querySelector('#status'));download.href=job.download_url;download.textContent=t('download');download.classList.remove('hidden');chatResult.href=`/chat?job=${job.id}`;chatResult.classList.remove('hidden');if(job.preview_limited&&Number(job.remaining_unprocessed_slides||0)>0){upgradeResult.href=`/pricing?job=${job.id}`;upgradeResult.textContent=`Unlock ${job.remaining_unprocessed_slides} remaining slide${Number(job.remaining_unprocessed_slides)===1?'':'s'}`;upgradeResult.classList.remove('hidden');sessionStorage.setItem('notepreso.pendingJob',job.id);}else{upgradeResult.classList.add('hidden');}setNotesBusy(false);await loadHistory();return;
     }
     if(job.status==='failed'){
       sessionStorage.removeItem('np.activeNotesJob');
       setNotesBusy(false);
       retry.classList.remove('hidden');
       if(job.waiting_for_credits){showCreditBlock({message:job.error,job_id:job.id});await loadHistory();return;}
+      if(job.recovery_download_url){
+        download.href=job.recovery_download_url;
+        download.textContent='Download recovery copy';
+        download.classList.remove('hidden');
+        showNotesStatus(job.error,true);
+        await loadHistory();
+        return;
+      }
       throw new Error((job.error||'Processing failed.')+' Job '+job.id);
     }
     await sleep(750);
@@ -235,7 +243,7 @@ async function deleteJob(id){
   const res=await fetch(`/api/v1/jobs/${id}`,{method:'DELETE',headers:apiHeaders({'X-Requested-With':'fetch'})});if(!res.ok&&res.status!==204){let p={};try{p=await res.json();}catch{}alert(p.detail||'Delete failed.');return;}await loadHistory();
 }
 async function loadHistory(){
-  try{const res=await fetch('/api/v1/jobs?limit=8',{headers:apiHeaders({Accept:'application/json'})});if(!res.ok)return;const jobs=await res.json();if(!jobs.length){historyList.innerHTML=`<p class="help">${t('noJobs')}</p>`;return;}historyList.innerHTML=jobs.map(job=>`<div class="history-item"><div><strong>${escapeHtml(job.original_filename)}</strong><small>${escapeHtml(job.status)} | ${new Date(job.updated_at).toLocaleString()}${job.model?` | ${escapeHtml(job.model)}`:''}</small></div><div class="history-actions">${job.status==='completed'?`<a class="btn primary history-download-btn" href="${job.download_url || `/api/v1/jobs/${job.id}/download`}">${t('download')}</a><a class="btn secondary" href="/chat?job=${job.id}">${t('openChat')}</a><button class="btn secondary" type="button" data-qa-job="${escapeHtml(job.id)}" data-qa-name="${escapeHtml(job.original_filename)}">Q&amp;A Prep</button>`:job.status==='failed'?`<button class="btn secondary" type="button" data-retry-job="${job.id}">Retry saved job</button>`:''}<button class="danger-btn" type="button" data-delete-job="${job.id}">${t('delete')}</button></div></div>`).join('');historyList.querySelectorAll('[data-retry-job]').forEach(b=>b.addEventListener('click',()=>{if(notesBusy||retry.disabled)return;lastJobId=b.dataset.retryJob;statusBox.classList.remove('hidden');retry.click();}));historyList.querySelectorAll('[data-delete-job]').forEach(b=>b.addEventListener('click',()=>deleteJob(b.dataset.deleteJob)));}catch{}
+  try{const res=await fetch('/api/v1/jobs?limit=8',{headers:apiHeaders({Accept:'application/json'})});if(!res.ok)return;const jobs=await res.json();if(!jobs.length){historyList.innerHTML=`<p class="help">${t('noJobs')}</p>`;return;}historyList.innerHTML=jobs.map(job=>`<div class="history-item"><div><strong>${escapeHtml(job.original_filename)}</strong><small>${escapeHtml(job.status)} | ${new Date(job.updated_at).toLocaleString()}${job.model?` | ${escapeHtml(job.model)}`:''}</small></div><div class="history-actions">${job.recovery_download_url?`<a class="btn secondary" href="${escapeHtml(job.recovery_download_url)}">Download recovery copy</a>`:''}${job.status==='completed'?`<a class="btn primary history-download-btn" href="${job.download_url || `/api/v1/jobs/${job.id}/download`}">${t('download')}</a><a class="btn secondary" href="/chat?job=${job.id}">${t('openChat')}</a><button class="btn secondary" type="button" data-qa-job="${escapeHtml(job.id)}" data-qa-name="${escapeHtml(job.original_filename)}">Q&amp;A Prep</button>`:job.status==='failed'?`<button class="btn secondary" type="button" data-retry-job="${job.id}">Retry saved job</button>`:''}<button class="danger-btn" type="button" data-delete-job="${job.id}">${t('delete')}</button></div></div>`).join('');historyList.querySelectorAll('[data-retry-job]').forEach(b=>b.addEventListener('click',()=>{if(notesBusy||retry.disabled)return;lastJobId=b.dataset.retryJob;statusBox.classList.remove('hidden');retry.click();}));historyList.querySelectorAll('[data-delete-job]').forEach(b=>b.addEventListener('click',()=>deleteJob(b.dataset.deleteJob)));}catch{}
 }
 
 document.addEventListener('DOMContentLoaded',async()=>{if(await ensureAuth())loadHistory();});
