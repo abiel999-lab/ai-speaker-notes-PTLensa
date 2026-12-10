@@ -50,7 +50,7 @@ export async function aiPlan(doc, options) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${options.key}` },
         body: JSON.stringify({
             model, store: false, max_output_tokens: 8000,
-            reasoning: { effort: "none" },
+            reasoning: { effort: model === "gpt-6.2-sol" ? "low" : "none" },
             instructions,
             input: JSON.stringify({ slides }),
             text: { format: { type: "json_schema", name: "locked_slide_visual_decisions", strict: true, schema } },
