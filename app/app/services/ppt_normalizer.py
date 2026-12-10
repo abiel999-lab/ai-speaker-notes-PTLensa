@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import gc
 import shutil
 import struct
 import subprocess
@@ -9,8 +10,24 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from lxml import etree
 from pptx import Presentation
 from pptx.util import Pt
+
+from app.core.security import validate_powerpoint_archive
+
+
+_MAIN_PART = "/ppt/presentation.xml"
+_CONTENT_TYPE_PREFIX = "application/vnd.openxmlformats-officedocument.presentationml."
+_PPTX_MAIN_TYPE = _CONTENT_TYPE_PREFIX + "presentation.main+xml"
+_MACRO_FREE_TYPES = {_PPTX_MAIN_TYPE, *(_CONTENT_TYPE_PREFIX + kind + ".main+xml"
+                                      for kind in ("slideshow", "template"))}
+_PACKAGE_ROOT = (
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+    'relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'
+)
+_LEGACY_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 
 
 def write_recovery_report(source: Path, output: Path) -> bool:
@@ -84,7 +101,81 @@ class PowerPointNormalizer:
             return configured if Path(configured).exists() or shutil.which(configured) else None
         return shutil.which("libreoffice") or shutil.which("soffice")
 
-    def normalize(self, source: Path, output: Path, *, reexport: bool = False) -> None:
+    def prepare(self, source: Path, output: Path, *, max_entries: int, max_uncompressed_bytes: int) -> None:
+        """Prepare one bounded, readable working copy for preflight and generation."""
+        output.parent.mkdir(parents=True, exist_ok=True)
+
+        def check(path: Path, *, missing_root: bool = False):
+            validate_powerpoint_archive(path, max_entries=max_entries, max_uncompressed_bytes=max_uncompressed_bytes,
+                                        allow_missing_root_relationship=missing_root)
+
+        with tempfile.TemporaryDirectory(prefix="notepreso-import-", dir=output.parent) as directory:
+            staging = Path(directory)
+            candidate = staging / "ready.pptx"
+            with source.open("rb") as stream:
+                header = stream.read(8)
+            if header == _LEGACY_MAGIC:
+                suffix = source.suffix.lower()
+                legacy = staging / ("upload" + (suffix if suffix in {".ppt", ".pps", ".pot"} else ".ppt"))
+                shutil.copyfile(source, legacy)
+                self.normalize(legacy, candidate, validate_package=check)
+            else:
+                archive = source
+                if not zipfile.is_zipfile(source) and header.startswith(b"PK\x03\x04"):
+                    archive = staging / "rebuilt.pptx"
+                    try:
+                        self._rebuild_zip_directory(source, archive, max_entries=max_entries,
+                                                    max_uncompressed_bytes=max_uncompressed_bytes)
+                    except (ValueError, OSError, RuntimeError, zlib.error) as exc:
+                        raise PowerPointNormalizationError("The PowerPoint archive is damaged. Try an earlier version or a fresh export.") from exc
+                check(archive, missing_root=True)
+                try:
+                    prepared = self._prepare_ooxml(archive, candidate)
+                except (ValueError, RuntimeError, zipfile.BadZipFile, etree.XMLSyntaxError) as exc:
+                    raise PowerPointNormalizationError("The PowerPoint package contains unreadable parts.") from exc
+                if prepared:
+                    try:
+                        self._verify_openable(candidate)
+                    except PowerPointNormalizationError:
+                        repaired = staging / "repair-source.pptx"
+                        candidate.replace(repaired)
+                        self.normalize(repaired, candidate, reexport=True, validate_package=check)
+                else:
+                    # Macro-enabled or strict variants retain the established converter path.
+                    conversion = staging / ("upload" + (source.suffix if source.suffix.lower()
+                                          in SUPPORTED_POWERPOINT_EXTENSIONS else ".pptx"))
+                    shutil.copyfile(archive, conversion)
+                    self.normalize(conversion, candidate, reexport=True, validate_package=check)
+            check(candidate)
+            candidate.replace(output)
+
+    @staticmethod
+    def _prepare_ooxml(source: Path, output: Path) -> bool:
+        """Normalize macro-free templates/slideshows and repair a missing package entry point."""
+        with zipfile.ZipFile(source) as original:
+            manifest = etree.fromstring(original.read("[Content_Types].xml"),
+                                        parser=etree.XMLParser(resolve_entities=False, no_network=True))
+            mappings = [node for node in manifest.findall("{*}Override") if node.get("PartName") == _MAIN_PART]
+            if len(mappings) != 1 or mappings[0].get("ContentType") not in _MACRO_FREE_TYPES:
+                return False
+            missing_root = "_rels/.rels" not in original.namelist()
+            change_type = mappings[0].get("ContentType") != _PPTX_MAIN_TYPE
+            if not missing_root and not change_type:
+                shutil.copyfile(source, output)
+                return True
+            mappings[0].set("ContentType", _PPTX_MAIN_TYPE)
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as repaired:
+                for info in original.infolist():
+                    if change_type and info.filename == "[Content_Types].xml":
+                        repaired.writestr(info, etree.tostring(manifest, encoding="utf-8", xml_declaration=True))
+                    else:
+                        with original.open(info) as incoming, repaired.open(info, "w") as outgoing:
+                            shutil.copyfileobj(incoming, outgoing, length=256 * 1024)
+                if missing_root:
+                    repaired.writestr("_rels/.rels", _PACKAGE_ROOT)
+            return True
+
+    def normalize(self, source: Path, output: Path, *, reexport: bool = False, validate_package=None) -> None:
         suffix = self._detect_powerpoint_suffix(source)
 
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +262,8 @@ class PowerPointNormalizer:
 
             shutil.copy2(candidates[0], output)
 
+        if validate_package:
+            validate_package(output)
         self._verify_openable(output)
 
     def recover(self, source: Path, output: Path, *, validate_package=None) -> None:
@@ -179,6 +272,13 @@ class PowerPointNormalizer:
                 rebuilt = Path(directory) / "rebuilt.pptx"
                 try:
                     self._rebuild_zip_directory(source, rebuilt)
+                    with zipfile.ZipFile(rebuilt) as package:
+                        missing_root = "_rels/.rels" not in package.namelist()
+                    if missing_root:
+                        repaired = rebuilt.with_name("with-package-root.pptx")
+                        if not self._prepare_ooxml(rebuilt, repaired):
+                            raise ValueError("The package entry point could not be reconstructed.")
+                        rebuilt = repaired
                     if validate_package:
                         validate_package(rebuilt)
                     self._verify_openable(rebuilt)
@@ -193,24 +293,18 @@ class PowerPointNormalizer:
             try:
                 with zipfile.ZipFile(source) as original:
                     if "_rels/.rels" not in original.namelist():
-                        # Restore the package entry point without rewriting any slide parts.
-                        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as repaired:
-                            for member in original.infolist():
-                                with original.open(member) as incoming, repaired.open(member, "w") as outgoing:
-                                    shutil.copyfileobj(incoming, outgoing, length=256 * 1024)
-                            repaired.writestr("_rels/.rels", (
-                                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
-                                'relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'
-                            ))
-                        self._verify_openable(output)
-                        return
+                        if self._prepare_ooxml(source, output):
+                            if validate_package:
+                                validate_package(output)
+                            self._verify_openable(output)
+                            return
             except (OSError, RuntimeError, zipfile.BadZipFile):
                 output.unlink(missing_ok=True)
         self.normalize(source, output, reexport=True)
 
     @staticmethod
-    def _rebuild_zip_directory(source: Path, output: Path) -> None:
+    def _rebuild_zip_directory(source: Path, output: Path, *, max_entries: int = 5000,
+                               max_uncompressed_bytes: int = 150 * 1024**2) -> None:
         # Recover contiguous ZIP entries with complete local headers and verified checksums.
         # Stream no filenames onto disk. Rebuild the ZIP as a single bounded package.
         total = 0
@@ -224,7 +318,7 @@ class PowerPointNormalizer:
                 if flags & ~0x806 or method not in (0, 8) or size > 30 * 1024**2:
                     raise ValueError("Unsupported ZIP entry")
                 total += length
-                if total > 150 * 1024**2 or len(names) >= 5000:
+                if total > min(max_uncompressed_bytes, 150 * 1024**2) or len(names) >= min(max_entries, 5000):
                     raise ValueError("ZIP recovery limit exceeded")
                 name = incoming.read(name_size).decode("utf-8" if flags & 0x800 else "cp437")
                 if not name or name in names or "\\" in name or name.startswith("/") or ".." in name.split("/") or "\x00" in name:
@@ -242,7 +336,7 @@ class PowerPointNormalizer:
                 if len(payload) != length or zlib.crc32(payload) != crc:
                     raise ValueError("Invalid ZIP member checksum")
                 repaired.writestr(name, payload)
-        if not {"[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"} <= names:
+        if not {"[Content_Types].xml", "ppt/presentation.xml"} <= names:
             raise ValueError("Missing required PowerPoint parts")
 
     @staticmethod
@@ -263,10 +357,11 @@ class PowerPointNormalizer:
             pass
 
         try:
-            header = source.read_bytes()[:8]
+            with source.open("rb") as stream:
+                header = stream.read(8)
         except OSError as exc:
             raise PowerPointNormalizationError("The uploaded file could not be read.") from exc
-        if header == bytes.fromhex("D0CF11E0A1B11AE1"):
+        if header == _LEGACY_MAGIC:
             return ".ppt"
 
         raise PowerPointNormalizationError(
@@ -277,10 +372,16 @@ class PowerPointNormalizer:
     @staticmethod
     def _verify_openable(path: Path) -> None:
         try:
-            presentation = Presentation(path)
-            # Force slide collection traversal so package-level failures surface now.
-            _ = len(presentation.slides)
+            # Walk the slide relationships so a dangling slide ID surfaces here.
+            slides = Presentation(path).slides
+            if not len(slides):
+                raise ValueError("The presentation has no slides.")
+            for _ in slides:
+                pass
+            slides = _ = None
         except Exception as exc:
             raise PowerPointNormalizationError(
                 "The presentation could not be normalized into a readable PowerPoint working copy."
             ) from exc
+        finally:
+            gc.collect()

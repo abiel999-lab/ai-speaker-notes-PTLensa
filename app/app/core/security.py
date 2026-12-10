@@ -19,7 +19,15 @@ def validate_pptx_package(
     """Validate basic PPTX/ZIP structure without trusting MIME type or filename alone."""
     if path.suffix.lower() != ".pptx":
         raise UploadValidationError("Only .pptx files are accepted.")
+    validate_powerpoint_archive(path, max_entries=max_entries, max_uncompressed_bytes=max_uncompressed_bytes,
+                                allow_missing_root_relationship=allow_missing_root_relationship)
 
+
+def validate_powerpoint_archive(
+    path: Path, *, max_entries: int, max_uncompressed_bytes: int,
+    allow_missing_root_relationship: bool = False,
+) -> None:
+    """Check archive bounds before a converter or OOXML reader opens any member."""
     if not zipfile.is_zipfile(path):
         raise UploadValidationError("The uploaded file is not a valid PPTX package.")
 
@@ -34,20 +42,17 @@ def validate_pptx_package(
             raise UploadValidationError("PPTX contains too many package entries.")
 
         names = {info.filename for info in infos}
+        if len(names) != len(infos):
+            raise UploadValidationError("PPTX contains duplicate package entries.")
         if not required.issubset(names):
             raise UploadValidationError("PPTX package is missing required Office Open XML parts.")
 
         for info in infos:
             posix = PurePosixPath(info.filename)
-            if posix.is_absolute() or ".." in posix.parts:
+            if posix.is_absolute() or ".." in posix.parts or "\\" in info.filename:
                 raise UploadValidationError("Unsafe path found inside PPTX package.")
-
-            # Embedded packages and macro payloads are treated as inert document data.
-            # The application never executes them; normalization/rendering only reads
-            # the presentation representation needed for speaker-note generation.
-            # Keep the parameter for backwards-compatible configuration, but do not
-            # reject a whole deck merely because it contains an embedded object.
-            _ = allow_embedded_objects
+            if info.flag_bits & 1:
+                raise UploadValidationError("Encrypted PowerPoint package entries are unsupported.")
 
             total_uncompressed += info.file_size
             if total_uncompressed > max_uncompressed_bytes:

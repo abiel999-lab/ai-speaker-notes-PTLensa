@@ -101,7 +101,7 @@ class PptxParser:
                 has_existing_notes = False
 
             try:
-                hidden = slide._element.get("show") == "0"  # noqa: SLF001
+                hidden = slide._element.get("show") in {"0", "false"}  # noqa: SLF001
             except Exception:
                 hidden = False
 

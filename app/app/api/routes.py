@@ -9,15 +9,17 @@ import shutil
 import tempfile
 import uuid
 from pathlib import Path
+from threading import BoundedSemaphore
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile, status, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import require_identity, verify_csrf
 from app.core.entitlements import PlanLimitError
 from app.core.job_store import JobNotFoundError
-from app.core.security import UploadValidationError, validate_pptx_package
+from app.core.security import UploadValidationError
 from app.services.ppt_normalizer import (
     SUPPORTED_POWERPOINT_EXTENSIONS,
     PowerPointNormalizationError,
@@ -42,6 +44,26 @@ router = APIRouter(prefix="/api/v1")
 health_router = APIRouter()
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+_powerpoint_import_slots = BoundedSemaphore(2)
+
+
+def _prepare_speaker_deck(request: Request, source: Path, target: Path):
+    if not _powerpoint_import_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="PowerPoint import is busy. Please try again shortly.")
+    try:
+        settings = request.app.state.settings
+        normalizer = PowerPointNormalizer(libreoffice_bin=settings.libreoffice_bin,
+                                          timeout_seconds=settings.powerpoint_render_timeout_seconds)
+        normalizer.prepare(source, target, max_entries=settings.max_zip_entries,
+                           max_uncompressed_bytes=settings.max_uncompressed_bytes)
+        try:
+            return request.app.state.parser.parse(target)
+        except Exception as exc:
+            raise PowerPointNormalizationError(
+                "The presentation could not be read. Try saving it as a fresh PowerPoint copy."
+            ) from exc
+    finally:
+        _powerpoint_import_slots.release()
 
 
 def _safe_display_name(filename: str | None) -> str:
@@ -344,18 +366,7 @@ async def create_job(
                     )
                 target.write(chunk)
 
-        normalizer = PowerPointNormalizer(
-            libreoffice_bin=settings.libreoffice_bin,
-            timeout_seconds=settings.powerpoint_render_timeout_seconds,
-        )
-        normalizer.normalize(source_path, input_path)
-
-        validate_pptx_package(
-            input_path,
-            max_entries=settings.max_zip_entries,
-            max_uncompressed_bytes=settings.max_uncompressed_bytes,
-            allow_embedded_objects=True,
-        )
+        parsed_deck = await run_in_threadpool(_prepare_speaker_deck, request, source_path, input_path)
         # The normalized working copy is all downstream processing needs.
         source_path.unlink(missing_ok=True)
     except (UploadValidationError, PowerPointNormalizationError) as exc:
@@ -366,17 +377,6 @@ async def create_job(
         raise
     finally:
         await file.close()
-
-    # Parse once before queueing so billing is based on the same slide-selection
-    # semantics as the processing pipeline.
-    try:
-        parsed_deck = request.app.state.parser.parse(input_path)
-    except Exception as exc:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(
-            status_code=422,
-            detail="The presentation could not be parsed for slide processing.",
-        ) from exc
 
     eligible_slide_count = _billable_slide_count(parsed_deck, notes_mode)
 
@@ -1028,15 +1028,12 @@ def _detect_deck_language(deck) -> dict:
         return {"detected_language": None, "language_detection": "unavailable"}
 
 
-from threading import BoundedSemaphore
 _preflight_slots = BoundedSemaphore(2)
 
 
 @router.post("/presentations/preflight")
 async def presentation_preflight(request: Request, file: UploadFile = File(...)) -> JSONResponse:
     """Inspect a temporary upload; never create a job or reserve usage/credits."""
-    from starlette.concurrency import run_in_threadpool
-    import zipfile
     _reject_cross_site_browser_request(request)
     identity = _require_api_access(request, mutate=True)
     settings = request.app.state.settings
@@ -1058,18 +1055,14 @@ async def presentation_preflight(request: Request, file: UploadFile = File(...))
                         raise HTTPException(status_code=413, detail="This file exceeds the upload size limit.")
                     stream.write(chunk)
             def inspect():
-                if zipfile.is_zipfile(source):
-                    validate_pptx_package(source, max_entries=settings.max_zip_entries, max_uncompressed_bytes=settings.max_uncompressed_bytes, allow_embedded_objects=True)
-                PowerPointNormalizer(libreoffice_bin=settings.libreoffice_bin, timeout_seconds=settings.powerpoint_render_timeout_seconds).normalize(source, target)
-                validate_pptx_package(target, max_entries=settings.max_zip_entries, max_uncompressed_bytes=settings.max_uncompressed_bytes, allow_embedded_objects=True)
-                deck = request.app.state.parser.parse(target)
+                deck = _prepare_speaker_deck(request, source, target)
                 return {"slide_count": len(deck.slides), "existing_notes_count": deck.existing_notes_count,
                         "empty_notes_count": _billable_slide_count(deck, NotesMode.missing_only),
                         **_detect_deck_language(deck)}
             try:
                 result = await run_in_threadpool(inspect)
-            except (PowerPointNormalizationError, UploadValidationError):
-                raise HTTPException(status_code=422, detail="This PowerPoint could not be checked. Try a valid PPTX file.") from None
+            except (PowerPointNormalizationError, UploadValidationError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             except HTTPException:
                 raise
             except Exception:

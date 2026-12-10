@@ -6,15 +6,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import re
 import zipfile
 from pathlib import Path
 from typing import Protocol
 
+from lxml import etree
+
+from app.services.notes_writer import PptxNotesWriter
+
 logger = logging.getLogger("speaker_notes.renderer")
 
 
-def _make_hidden_slides_renderable(source: Path, target: Path) -> int:
+def _prepare_render_copy(source: Path, target: Path) -> int:
     """Save a temporary PPTX with hidden-slide flags removed for visual rendering.
 
     LibreOffice omits hidden slides from PDF export, which shifts every subsequent page.
@@ -22,24 +25,22 @@ def _make_hidden_slides_renderable(source: Path, target: Path) -> int:
     into a second python-pptx package. Only hidden flags on slide roots change.
     The uploaded file and final output remain untouched.
     """
-    hidden_count = 0
-    root_tag = re.compile(rb'<(?:[A-Za-z_][\w.-]*:)?sld\b[^>]*>')
-    hidden_flag = re.compile(rb'\s+show\s*=\s*([\x22\x27])(?:0|false)\1')
     with zipfile.ZipFile(source) as original, zipfile.ZipFile(target, 'w') as output:
+        order = PptxNotesWriter._ordered_slide_parts(original)
+        slide_parts = set(order)
+        parser = etree.XMLParser(resolve_entities=False, no_network=True)
         for info in original.infolist():
-            if re.fullmatch(r'ppt/slides/slide[0-9]+\.xml', info.filename):
+            if info.filename in slide_parts:
                 payload = original.read(info)
-                match = root_tag.search(payload)
-                if match:
-                    updated, count = hidden_flag.subn(b'', match.group())
-                    if count:
-                        payload = payload[:match.start()] + updated + payload[match.end():]
-                        hidden_count += 1
+                root = etree.fromstring(payload, parser=parser)
+                if root.get("show") in {"0", "false"}:
+                    del root.attrib["show"]
+                    payload = etree.tostring(root, encoding="utf-8", xml_declaration=True)
                 output.writestr(info, payload)
             else:
                 with original.open(info) as src, output.open(info, 'w') as dst:
                     shutil.copyfileobj(src, dst, length=1024 * 1024)
-    return hidden_count
+    return len(order)
 
 
 class RendererUnavailableError(RuntimeError):
@@ -263,7 +264,7 @@ class LibreOfficeSlideRenderer:
             # LibreOffice excludes hidden slides from PDF export. Normalize only a
             # temporary rendering copy so PDF page N remains PowerPoint slide N.
             render_source = tmp_path / "render-source.pptx"
-            _make_hidden_slides_renderable(pptx_path, render_source)
+            expected_pages = _prepare_render_copy(pptx_path, render_source)
 
             env = None
             if self.isolated:
@@ -304,6 +305,8 @@ class LibreOfficeSlideRenderer:
             document = fitz.open(pdf_path)
             try:
                 page_count = len(document)
+                if page_count != expected_pages:
+                    raise RuntimeError("The render page count does not match the PowerPoint slide count.")
                 requested = slide_numbers or set(range(1, page_count + 1))
                 invalid = sorted(n for n in requested if n < 1 or n > page_count)
                 if invalid:

@@ -9,6 +9,7 @@ from pathlib import Path
 from pptx import Presentation
 
 from app.domain.models import NotesMode
+from app.services.notes_writer import PptxNotesWriter
 from app.services.ppt_parser import PptxParser
 
 
@@ -18,7 +19,6 @@ class IntegrityCheckError(RuntimeError):
 
 _REL_NS = {"r": "http://schemas.openxmlformats.org/package/2006/relationships"}
 _CT_NS = {"ct": "http://schemas.openxmlformats.org/package/2006/content-types"}
-_SLIDE_RELS = re.compile(r"^ppt/slides/_rels/slide\d+\.xml\.rels$")
 _THEME = re.compile(r"^ppt/theme/theme\d+\.xml$")
 _APPEND_SEPARATOR = "\n\n---\n\n"
 
@@ -36,10 +36,17 @@ class PptxIntegrityValidator:
         *,
         generated_notes: dict[int, str],
         mode: NotesMode,
-    ) -> None:
+        strict_package: bool = True,
+    ) -> str | None:
         self._validate_visible_content(original, output)
-        self._validate_package_parts(original, output)
         self._validate_notes(original, output, generated_notes, mode)
+        try:
+            self._validate_package_parts(original, output)
+        except IntegrityCheckError as exc:
+            if strict_package:
+                raise
+            return str(exc)
+        return None
 
     def _validate_visible_content(self, original: Path, output: Path) -> None:
         before = self.parser.parse(original)
@@ -58,6 +65,8 @@ class PptxIntegrityValidator:
         with zipfile.ZipFile(original) as before_zip, zipfile.ZipFile(output) as after_zip:
             before_names = set(before_zip.namelist())
             after_names = set(after_zip.namelist())
+            slide_relationships = {PptxNotesWriter._rels_name_for_part(part)
+                                   for part in PptxNotesWriter._ordered_slide_parts(before_zip)}
 
             removed = before_names - after_names
             if removed:
@@ -65,21 +74,23 @@ class PptxIntegrityValidator:
                 raise IntegrityCheckError(f"OOXML package part was removed unexpectedly: {first}")
 
             for name in sorted(before_names & after_names):
-                before_bytes = before_zip.read(name)
-                after_bytes = after_zip.read(name)
-                if before_bytes == after_bytes:
-                    continue
-
                 if name.startswith("ppt/notesSlides/") or name.startswith("ppt/notesMasters/"):
                     continue
+                with before_zip.open(name) as old, after_zip.open(name) as new:
+                    for block in iter(lambda: old.read(256 * 1024), b""):
+                        if block != new.read(len(block)):
+                            break
+                    else:
+                        if not new.read(1):
+                            continue
                 if name == "[Content_Types].xml":
-                    self._validate_content_types(before_bytes, after_bytes)
+                    self._validate_content_types(before_zip.read(name), after_zip.read(name))
                     continue
                 if name == "ppt/_rels/presentation.xml.rels":
-                    self._validate_relationships(before_bytes, after_bytes, ignored_suffix="notesMaster")
+                    self._validate_relationships(before_zip.read(name), after_zip.read(name), ignored_suffix="notesMaster")
                     continue
-                if _SLIDE_RELS.match(name):
-                    self._validate_relationships(before_bytes, after_bytes, ignored_suffix="notesSlide")
+                if name in slide_relationships:
+                    self._validate_relationships(before_zip.read(name), after_zip.read(name), ignored_suffix="notesSlide")
                     continue
 
                 raise IntegrityCheckError(

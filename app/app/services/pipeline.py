@@ -14,7 +14,7 @@ from app.domain.models import (
     PipelineResult,
     PresentationDeck,
 )
-from app.services.integrity import IntegrityCheckError, PptxIntegrityValidator
+from app.services.integrity import PptxIntegrityValidator
 from app.services.notes.factory import NotesGeneratorFactory
 from app.services.notes.openai_generator import OpenAINotesGenerator
 from app.services.notes_writer import PptxNotesWriter
@@ -253,24 +253,12 @@ class PresentationPipeline:
         self.notes_writer.write(input_path, generated.notes, output_path, mode=options.notes_mode)
 
         progress(5, 5, "Validating visible content, OOXML package, and notes")
-        try:
-            self.integrity_validator.validate(
-                input_path,
-                output_path,
-                generated_notes=generated.notes,
-                mode=options.notes_mode,
-            )
-        except IntegrityCheckError as exc:
-            if self.settings.integrity_strict:
-                raise
-            # Strict package-preservation validation is intentionally diagnostic in
-            # compatibility-first mode. If the result remains readable, deliver it
-            # with a warning instead of throwing away all completed AI work.
-            self.parser.parse(output_path)
-            warnings.append(
-                "Strict PowerPoint integrity validation reported a compatibility warning, "
-                f"but the generated deck remained readable: {exc}"
-            )
+        package_warning = self.integrity_validator.validate(
+            input_path, output_path, generated_notes=generated.notes, mode=options.notes_mode,
+            strict_package=self.settings.integrity_strict,
+        )
+        if package_warning:
+            warnings.append(f"The slides and notes were verified, with a PowerPoint package warning: {package_warning}")
 
         existing = deck.existing_notes_count
         preserved = existing if options.notes_mode in {NotesMode.missing_only, NotesMode.append} else 0

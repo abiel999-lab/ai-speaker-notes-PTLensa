@@ -3,11 +3,11 @@ from __future__ import annotations
 import posixpath
 import gc
 import shutil
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Iterable
 
+from lxml import etree as ET
 from pptx import Presentation
 
 from app.domain.models import NotesMode
@@ -24,7 +24,10 @@ _REL_NS = {"r": _REL_NS_URI}
 _CT_NS = {"ct": _CT_NS_URI}
 _P_NS = {"p": _P_NS_URI, "a": _A_NS_URI}
 
-ET.register_namespace("", _REL_NS_URI)
+
+def _parse_xml(payload: bytes):
+    # Keep namespace declarations used by markup-compatibility attributes.
+    return ET.fromstring(payload, parser=ET.XMLParser(resolve_entities=False, no_network=True))
 
 
 class PptxNotesWriter:
@@ -190,7 +193,7 @@ class PptxNotesWriter:
                         template_pres_rels, "notesMaster"
                     )
 
-                    added_part_names: set[str] = set()
+                    template_parts_by_output: dict[str, str] = {}
                     notes_master = original_notes_master or template_notes_master
                     if notes_master is None:
                         raise RuntimeError("Generated package did not contain a notes master.")
@@ -215,7 +218,7 @@ class PptxNotesWriter:
                             original_names,
                             additions,
                         )
-                        added_part_names.add(notes_master_part)
+                        template_parts_by_output[notes_master_part] = notes_master_part
 
                         notes_master_rels = self._rels_name_for_part(notes_master_part)
                         if notes_master_rels in template_names:
@@ -243,7 +246,7 @@ class PptxNotesWriter:
                                         original_names,
                                         additions,
                                     )
-                                    added_part_names.add(target_part)
+                                    template_parts_by_output[target_part] = target_part
 
                     # For every slide that did not previously have notes, copy
                     # the generated notesSlide and merge only its relationship
@@ -284,9 +287,9 @@ class PptxNotesWriter:
 
                         repaired_note = self._replace_notes_body(template_zip.read(template_note), desired[number])
                         additions[note_part] = (repaired_note, None)
-                        added_part_names.add(note_part)
+                        template_parts_by_output[note_part] = template_note
 
-                        note_rel_root = ET.fromstring(template_zip.read(self._rels_name_for_part(template_note)))
+                        note_rel_root = _parse_xml(template_zip.read(self._rels_name_for_part(template_note)))
                         relationship_targets = {"slide": slide_part, "notesMaster": notes_master_part}
                         for item in note_rel_root.findall("r:Relationship", _REL_NS):
                             target = relationship_targets.get(item.get("Type", "").rsplit("/", 1)[-1])
@@ -296,18 +299,21 @@ class PptxNotesWriter:
 
                     # Merge only content-type declarations required by parts
                     # that are genuinely new in the final package.
-                    if added_part_names:
+                    if template_parts_by_output:
                         replacements["[Content_Types].xml"] = self._merge_content_types(
                             original_zip.read("[Content_Types].xml"),
                             template_zip.read("[Content_Types].xml"),
-                            added_part_names,
+                            template_parts_by_output,
                         )
 
             # Write original parts first, replacing only the surgical set.
             with zipfile.ZipFile(working, "w") as output_zip:
                 for info in original_zip.infolist():
-                    data = replacements.get(info.filename, original_zip.read(info.filename))
-                    self._write_entry(output_zip, info, data)
+                    if info.filename in replacements:
+                        self._write_entry(output_zip, info, replacements[info.filename])
+                    else:
+                        with original_zip.open(info) as source, output_zip.open(self._clone_info(info), "w") as destination:
+                            shutil.copyfileobj(source, destination, length=256 * 1024)
 
                 for name, (data, info) in additions.items():
                     if name in original_names:
@@ -322,8 +328,8 @@ class PptxNotesWriter:
     @classmethod
     def _ordered_slide_parts(cls, package: zipfile.ZipFile) -> list[str]:
         presentation = "ppt/presentation.xml"
-        root = ET.fromstring(package.read(presentation))
-        rels = ET.fromstring(package.read(cls._rels_name_for_part(presentation)))
+        root = _parse_xml(package.read(presentation))
+        rels = _parse_xml(package.read(cls._rels_name_for_part(presentation)))
         parts = {
             item.attrib["Id"]: cls._resolve_target(presentation, item.attrib["Target"])
             for item in rels.findall("r:Relationship", _REL_NS)
@@ -347,7 +353,7 @@ class PptxNotesWriter:
 
     @staticmethod
     def _relationships(payload: bytes) -> list[tuple[str, str, str | None]]:
-        root = ET.fromstring(payload)
+        root = _parse_xml(payload)
         result: list[tuple[str, str, str | None]] = []
         for item in root.findall("r:Relationship", _REL_NS):
             result.append(
@@ -375,8 +381,8 @@ class PptxNotesWriter:
         relationship_suffix: str,
         target_override: str | None = None,
     ) -> bytes:
-        original_root = ET.fromstring(original)
-        template_root = ET.fromstring(template)
+        original_root = _parse_xml(original)
+        template_root = _parse_xml(template)
 
         template_rel = None
         for item in template_root.findall("r:Relationship", _REL_NS):
@@ -417,7 +423,7 @@ class PptxNotesWriter:
 
     @staticmethod
     def _replace_notes_body(payload: bytes, text: str) -> bytes:
-        root = ET.fromstring(payload)
+        root = _parse_xml(payload)
         body_tx = None
 
         for shape in root.findall(".//p:sp", _P_NS):
@@ -499,23 +505,24 @@ class PptxNotesWriter:
     def _merge_content_types(
         original: bytes,
         template: bytes,
-        added_part_names: set[str],
+        template_parts_by_output: dict[str, str],
     ) -> bytes:
-        original_root = ET.fromstring(original)
-        template_root = ET.fromstring(template)
+        original_root = _parse_xml(original)
+        template_root = _parse_xml(template)
 
         existing_overrides = {
             item.attrib.get("PartName", "")
             for item in original_root.findall("ct:Override", _CT_NS)
         }
-        wanted = {f"/{name}" for name in added_part_names}
-
-        for item in template_root.findall("ct:Override", _CT_NS):
-            part_name = item.attrib.get("PartName", "")
-            if part_name not in wanted or part_name in existing_overrides:
+        template_overrides = {
+            item.get("PartName"): item for item in template_root.findall("ct:Override", _CT_NS)
+        }
+        for output_part, template_part in template_parts_by_output.items():
+            part_name = f"/{output_part}"
+            item = template_overrides.get(f"/{template_part}")
+            if item is None or part_name in existing_overrides:
                 continue
-            ET.SubElement(original_root, f"{{{_CT_NS_URI}}}Override", dict(item.attrib))
-            existing_overrides.add(part_name)
+            ET.SubElement(original_root, f"{{{_CT_NS_URI}}}Override", {**item.attrib, "PartName": part_name})
 
         return ET.tostring(original_root, encoding="utf-8", xml_declaration=True)
 
@@ -534,7 +541,7 @@ class PptxNotesWriter:
         additions[part_name] = (template_zip.read(part_name), template_zip.getinfo(part_name))
 
     @staticmethod
-    def _write_entry(output_zip: zipfile.ZipFile, info: zipfile.ZipInfo, data: bytes) -> None:
+    def _clone_info(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
         # Clone ZipInfo so writing does not mutate the source archive metadata.
         cloned = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
         cloned.compress_type = info.compress_type
@@ -547,4 +554,8 @@ class PptxNotesWriter:
         cloned.volume = info.volume
         cloned.internal_attr = info.internal_attr
         cloned.external_attr = info.external_attr
-        output_zip.writestr(cloned, data)
+        return cloned
+
+    @classmethod
+    def _write_entry(cls, output_zip: zipfile.ZipFile, info: zipfile.ZipInfo, data: bytes) -> None:
+        output_zip.writestr(cls._clone_info(info), data)
