@@ -253,7 +253,7 @@
           </label>
           <label id="form-plan-credits-wrap">
             <span>Monthly AI Slide Credits</span>
-            <input id="form-plan-credits" type="number" min="1" max="10000000" value="1000">
+            <input id="form-plan-credits" type="number" min="1" max="10000000" value="{{ default_manual_pro_credits }}">
             <small>Default Pro allowance: 1,000.</small>
           </label>
         </div>
@@ -298,7 +298,7 @@
 {% endif %}
 
 <script src="/static/admin_i18n.js?v=note-admin-deck-tools-2" defer></script>
-<script src="/static/admin.js?v=20261109-account1" defer></script>
+<script src="/static/admin.js?v=manual-pro-2000" defer></script>
 {% if admin_page == 'presentation' %}<script src="/static/presentation_admin.js?v=9h1" defer></script>{% endif %}
 {% if admin_page in ('qa', 'fix', 'presentation') %}<script src="/static/deck_tools_admin.js?v=2" defer></script>{% endif %}
 </body>

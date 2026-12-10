@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
+from app.core.config import DEFAULT_MANUAL_PRO_CREDITS
 from app.core.subscription_view import billing_counts, subscription_view
 
 
@@ -567,7 +568,7 @@ class ApplicationDataReader:
         *,
         plan: str,
         days: int = 30,
-        monthly_credits: int = 1000,
+        monthly_credits: int = DEFAULT_MANUAL_PRO_CREDITS,
     ) -> dict[str, Any]:
         """Grant/revoke a separate entitlement without altering external billing.
 

@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth_routes import admin_restart_token, begin_keycloak_admin_login
+from app.core.config import DEFAULT_MANUAL_PRO_CREDITS
 from app.core.auth import is_admin_identity, request_identity, require_admin_identity, verify_csrf
 from app.core.deck_tools_admin import DeckJobStatus, DeckTool, read_deck_tool_activity, resolve_deck_accounts
 from app.core.keycloak_admin import KeycloakAdminError, KeycloakUser
@@ -50,7 +51,7 @@ class UpdateUserRequest(BaseModel):
 class UpdatePlanRequest(BaseModel):
     plan: Literal["free", "pro"]
     days: int = Field(default=30, ge=1, le=3660)
-    monthly_credits: int = Field(default=1000, ge=1, le=10_000_000)
+    monthly_credits: int = Field(default=DEFAULT_MANUAL_PRO_CREDITS, ge=1, le=10_000_000)
 
 
 class RevealChatRequest(BaseModel):
@@ -246,6 +247,7 @@ def _render_admin_page(request: Request, page: str):
             "csrf_token": identity.csrf,
             "management_ready": getattr(request.app.state, "keycloak_admin", None) is not None,
             "admin_page": page,
+            "default_manual_pro_credits": DEFAULT_MANUAL_PRO_CREDITS,
             "admin_page_title": page_titles.get(page, "Administration"),
             "user_app_url": settings.user_app_url.rstrip("/"),
         },
